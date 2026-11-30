@@ -40,6 +40,24 @@ function KeyCell({ row, siteUrl }) {
   )
 }
 
+function suggestionTitle(row) {
+  const suggestion = row.suggestion ?? {}
+  const parts = (suggestion.gaps ?? []).map((gap) => {
+    const from = String(gap.from).slice(11, 16)
+    const to = String(gap.to).slice(11, 16)
+    const label = gap.counted < gap.minutes ? `${gap.minutes}m → ${gap.counted}m` : `${gap.minutes}m`
+    return `${from}→${to} (${label})`
+  })
+  if (suggestion.openMinutes > 0) {
+    const from = String(suggestion.openFrom).slice(11, 16)
+    const counted = Math.round(suggestion.openSeconds / 60)
+    const label = counted < suggestion.openMinutes ? `${suggestion.openMinutes}m → ${counted}m` : `${suggestion.openMinutes}m`
+    parts.push(`${from}→ahora (${label})`)
+  }
+  const capped = suggestion.capped ? ' · recortado para no contar tiempo muerto' : ''
+  return `Tiempo entre tus cambios de estado: ${parts.join(' · ')}${capped}`
+}
+
 function IssueTable({ rows, siteUrl, empty, onImpute }) {
   return (
     <div className="overflow-x-auto">
@@ -70,20 +88,30 @@ function IssueTable({ rows, siteUrl, empty, onImpute }) {
               </td>
               <td className="truncate px-4 py-3 text-slate-500" title={row.status}>{row.status || '—'}</td>
               <td className="px-4 py-3">
-                <button
-                  onClick={() => onImpute?.(row)}
-                  title={row.mySeconds ? 'Editar el tiempo de hoy' : 'Imputar tiempo hoy'}
-                  aria-label={`${row.mySeconds ? 'Editar' : 'Imputar'} el tiempo de ${row.key}`}
-                  className="inline-flex items-center gap-1 rounded-lg px-1 py-1 font-semibold transition hover:bg-blue-50 active:scale-95"
-                >
-                  {row.mySeconds ? (
-                    <span className="text-slate-700 underline decoration-slate-300 decoration-dotted underline-offset-4">
-                      {formatDuration(row.mySeconds)}
+                <div className="flex flex-col items-start gap-0.5">
+                  <button
+                    onClick={() => onImpute?.(row)}
+                    title={row.mySeconds ? 'Editar el tiempo de hoy' : 'Imputar tiempo hoy'}
+                    aria-label={`${row.mySeconds ? 'Editar' : 'Imputar'} el tiempo de ${row.key}`}
+                    className="inline-flex items-center gap-1 rounded-lg px-1 py-1 font-semibold transition hover:bg-blue-50 active:scale-95"
+                  >
+                    {row.mySeconds ? (
+                      <span className="text-slate-700 underline decoration-slate-300 decoration-dotted underline-offset-4">
+                        {formatDuration(row.mySeconds)}
+                      </span>
+                    ) : (
+                      <AlarmClockPlus size={17} className={workedToday(row) ? 'text-orange-500' : 'text-slate-300'} />
+                    )}
+                  </button>
+                  {row.suggestedSeconds > 0 && (
+                    <span
+                      title={suggestionTitle(row)}
+                      className="cursor-help pl-1 text-[11px] font-medium text-slate-400"
+                    >
+                      ~{formatDuration(row.suggestedSeconds)}
                     </span>
-                  ) : (
-                    <AlarmClockPlus size={17} className={workedToday(row) ? 'text-orange-500' : 'text-slate-300'} />
                   )}
-                </button>
+                </div>
               </td>
               <td className="truncate px-4 py-3 text-slate-500" title="Tiempo acumulado en la incidencia hasta esta fecha">
                 {row.totalSeconds ? formatDuration(row.totalSeconds) : '—'}

@@ -9,6 +9,7 @@ import { createLedger } from '../server/ledger.js'
 import { createApiHandler } from '../server/api.js'
 import { createSettings, DEFAULT_HOURS, targetSecondsFor } from '../server/settings.js'
 import { buildDailyReport, formatDuration, sumSeconds } from '../server/report.js'
+import { suggestFromActivity, isActiveStatus, SUGGESTION_MAX_GAP_MINUTES } from '../server/suggestions.js'
 
 const results = []
 
@@ -632,6 +633,14 @@ await check('clasifica que hizo el usuario en la incidencia', async () => {
     assert.deepEqual(row.activity.statusChanges, [{ from: 'TO DO', to: 'DOING' }])
     assert.deepEqual(row.activity.editedFields, ['summary'])
     assert.equal(row.meaningful, true)
+    // 09:00 comentario, 10:00 status, 11:00 summary: dos huecos de 60m,
+    // ambos recortados al tope, asi que la sugerencia son 90 minutos.
+    assert.equal(row.suggestedSeconds, 90 * 60, 'huecos recortados entre tus cambios')
+    assert.equal(row.suggestion.capped, true)
+    assert.equal(row.suggestion.gaps.length, 2)
+    assert.equal(report.suggestion.available, true)
+    assert.equal(report.suggestion.maxGapMinutes, SUGGESTION_MAX_GAP_MINUTES)
+    assert.equal(row.suggestion.openMinutes, 0, 'dia pasado: sin ventana abierta')
     assert.equal(row.activityLabel, '1 transición · 1 comentario · edición de campos')
     assert.deepEqual(
       row.activityParts.map((part) => part.label),
@@ -774,6 +783,134 @@ await check('edita un worklog preservando hora, atributos y facturacion', async 
     assert.deepEqual(put.body.attributes, [{ key: 'X', value: 'Y' }], 'no se pierden los atributos')
     assert.equal(put.body.billableSeconds, 3600)
     assert.equal(ledger.list().find((entry) => String(entry.id) === '9002').seconds, 2700)
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('sugerencia: huecos entre cambios, recortados y ordenados', async () => {
+  const at = (hhmm) => `${DATE}T${hhmm}:00.000+0100`
+  const events = [
+    { at: at('11:00'), type: 'comment' },
+    { at: at('10:00'), type: 'status', from: 'TO DO', to: 'DOING' },
+    { at: at('13:00'), type: 'status', from: 'DOING', to: 'DONE' },
+  ]
+
+  // 10:00 -> 11:00 (60m, recortado) y 11:00 -> 13:00 (120m, recortado).
+  // Se ordena solo: la entrada llega desordenada a proposito.
+  const out = suggestFromActivity({ events })
+  assert.equal(out.gaps.length, 2)
+  assert.deepEqual(out.gaps.map((gap) => gap.minutes), [60, 120])
+  assert.deepEqual(out.gaps.map((gap) => gap.counted), [45, 45])
+  assert.equal(out.seconds, SUGGESTION_MAX_GAP_MINUTES * 2 * 60)
+  assert.equal(out.capped, true)
+
+  assert.equal(suggestFromActivity({ events: [] }).seconds, 0, 'sin acciones no sugiere')
+  assert.equal(suggestFromActivity({ events: [{ at: at('10:00'), type: 'status' }] }).single, true, 'un solo cambio no es un intervalo')
+  assert.equal(suggestFromActivity({ events: [{ at: at('10:00') }, { at: at('10:00') }] }).seconds, 0, 'dos cambios en el mismo minuto no suman')
+  assert.equal(suggestFromActivity({ events: [] }).seconds, 0)
+  assert.equal(suggestFromActivity(null).seconds, 0)
+})
+
+await check('sugerencia: un hueco corto se cuenta entero', async () => {
+  const out = suggestFromActivity({
+    events: [
+      { at: `${DATE}T12:00:00.000+0100`, type: 'status', from: 'TO DO', to: 'DOING' },
+      { at: `${DATE}T12:20:00.000+0100`, type: 'status', from: 'DOING', to: 'DONE' },
+    ],
+  })
+  assert.equal(out.seconds, 1200, '20 minutos sin recortar')
+  assert.equal(out.capped, false)
+})
+
+await check('sugerencia: la tarea propia en DOING cuenta hasta ahora', async () => {
+  const now = new Date()
+  const past = new Date(now.getTime() - 30 * 60000).toISOString()
+
+  const closed = suggestFromActivity(
+    { events: [{ at: past, type: 'status', from: 'TO DO', to: 'DOING' }] },
+    { now: now.toISOString(), open: true, maxOpenMinutes: 480 },
+  )
+  assert.ok(closed.openMinutes >= 29 && closed.openMinutes <= 31, `ventana abierta de ~30 min, fue ${closed.openMinutes}`)
+  assert.ok(closed.seconds >= 29 * 60 && closed.seconds <= 31 * 60)
+  assert.equal(closed.openFrom, past)
+
+  // Sin `open` (no es suya o no esta activa) no hay ventana abierta.
+  const notOpen = suggestFromActivity(
+    { events: [{ at: past, type: 'status', from: 'TO DO', to: 'DOING' }] },
+    { now: now.toISOString(), open: false },
+  )
+  assert.equal(notOpen.openSeconds, 0)
+  assert.equal(notOpen.seconds, 0)
+
+  // La ventana abierta se recorta al tope que se le pase.
+  const capped = suggestFromActivity(
+    { events: [{ at: '2026-11-27T06:00:00.000+0100', type: 'status' }] },
+    { now: '2026-11-27T20:00:00.000+0100', open: true, maxOpenMinutes: 120 },
+  )
+  assert.equal(capped.openMinutes, 840)
+  assert.equal(capped.openSeconds, 120 * 60, 'se recorta al maximo abierto')
+  assert.equal(capped.capped, true)
+
+  assert.equal(isActiveStatus('DOING'), true)
+  assert.equal(isActiveStatus('In Progress'), true)
+  assert.equal(isActiveStatus('BLOCKED'), false)
+  assert.equal(isActiveStatus('DONE'), false)
+})
+
+await check('sugerencia: en un dia pasado la ventana abierta no aplica', async () => {
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': { status: 200, body: { issues: [ISSUE] } },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const report = await buildDailyReport({ jira, date: DATE })
+    assert.equal(report.suggestion.openTracked, false, 'DATE ya no es hoy')
+    assert.equal(report.rows[0].suggestion.openMinutes, 0)
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('lo asignado a otros queda al final del listado', async () => {
+  const MINE_DONE = {
+    id: '6006',
+    key: 'FOR-6',
+    fields: {
+      summary: 'Mia terminada',
+      issuetype: { name: 'Desarrollo' },
+      status: { name: 'DONE', statusCategory: { key: 'done' } },
+      assignee: { accountId: 'acc-me', displayName: 'Noelia' },
+    },
+  }
+  const OTHER_DOING = {
+    id: '7007',
+    key: 'FOR-7',
+    fields: {
+      summary: 'De otra persona en curso',
+      issuetype: { name: 'Desarrollo' },
+      status: { name: 'DOING', statusCategory: { key: 'indeterminate' } },
+      assignee: { accountId: 'acc-other', displayName: 'Ana Perez' },
+    },
+  }
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': (ctx) =>
+      ctx.body.jql.includes('statusCategory')
+        ? { status: 200, body: { issues: [] } }
+        : { status: 200, body: { issues: [MINE_DONE, OTHER_DOING] } },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const report = await buildDailyReport({ jira, date: DATE })
+    assert.deepEqual(
+      report.rows.map((row) => row.key),
+      ['FOR-6', 'FOR-7'],
+      'sin el orden nuevo, DOING (de otra persona) iria antes que DONE (mia)',
+    )
+    assert.equal(report.rows[0].isMine, true)
+    assert.equal(report.rows[1].isMine, false)
   } finally {
     await stub.close()
   }

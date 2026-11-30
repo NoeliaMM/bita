@@ -1,4 +1,16 @@
 import { DEFAULT_HOURS, targetSecondsFor, weekdayOf } from './settings.js'
+import {
+  SUGGESTION_MAX_GAP_MINUTES,
+  SUGGESTION_MAX_OPEN_MINUTES,
+  isActiveStatus,
+  suggestFromActivity,
+} from './suggestions.js'
+
+/** Fecha local del proceso en formato YYYY-MM-DD, para saber si el informe es de hoy. */
+function localDateOf(value = new Date()) {
+  const pad = (number) => String(number).padStart(2, '0')
+  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`
+}
 
 export function sumSeconds(worklogs) {
   return worklogs.reduce((total, entry) => total + Number(entry.timeSpentSeconds || 0), 0)
@@ -142,6 +154,15 @@ async function mapLimit(items, limit, mapper) {
   return results
 }
 
+/** Sugerencia vacia: cualquier fila tiene la forma esperada aunque no se calcule. */
+const emptySuggestion = () => ({
+  gaps: [],
+  capped: false,
+  openFrom: '',
+  openMinutes: 0,
+  openSeconds: 0,
+})
+
 function toRow(issue, containers) {
   const status = issue.fields?.status
   const issueType = issue.fields?.issuetype?.name ?? ''
@@ -160,6 +181,8 @@ function toRow(issue, containers) {
     assigned: false,
     mySeconds: 0,
     entries: 0,
+    suggestedSeconds: 0,
+    suggestion: emptySuggestion(),
   }
 }
 
@@ -248,6 +271,8 @@ export async function buildDailyReport({
           logged: false,
           mySeconds: 0,
           entries: 0,
+          suggestedSeconds: 0,
+          suggestion: emptySuggestion(),
         }
     row.logged = true
     row.mySeconds += sumSeconds(entries)
@@ -307,7 +332,40 @@ export async function buildDailyReport({
     }
   })
 
+  // Tiempo sugerido: huecos entre las acciones del usuario en esa incidencia,
+  // cada uno recortado a SUGGESTION_MAX_GAP_MINUTES. Sale solo de lo que paso
+  // en la propia tarea ese dia; no compara con otras tareas ni con historicos.
+  // Si la tarea es suya, sigue activa y el informe es de hoy, el ultimo cambio
+  // queda abierto y se cuenta hasta ahora.
+  const isToday = localDateOf() === date
+  const now = isToday ? new Date().toISOString() : null
+  const targetMinutes = Math.round(targetSecondsFor(date, hours) / 60)
+  const maxOpenMinutes = targetMinutes > 0 ? targetMinutes : SUGGESTION_MAX_OPEN_MINUTES
+
+  for (const row of visible) {
+    if (!row.activity) continue
+    const open = Boolean(now) && row.isMine && isActiveStatus(row.status)
+    const result = suggestFromActivity(row.activity, { now, open, maxOpenMinutes })
+    // Menos de un minuto no es una pista: es ruido de dos clics seguidos.
+    row.suggestedSeconds = result.seconds >= 60 ? result.seconds : 0
+    row.suggestion = {
+      gaps: result.gaps,
+      capped: result.capped,
+      openFrom: result.openFrom ?? '',
+      openMinutes: result.openMinutes ?? 0,
+      openSeconds: result.openSeconds ?? 0,
+    }
+  }
+  const suggestion = {
+    available: visible.some((row) => row.suggestedSeconds > 0),
+    maxGapMinutes: SUGGESTION_MAX_GAP_MINUTES,
+    openTracked: isToday,
+  }
+
   visible.sort((a, b) => {
+    // Lo del usuario primero. Lo asignado a otras personas o sin asignar queda
+    // al final: sigue visible, pero deja de estorbar en lo que le importa.
+    if (a.isMine !== b.isMine) return a.isMine ? -1 : 1
     const byStatus = statusRank(a.status) - statusRank(b.status)
     return byStatus || b.mySeconds - a.mySeconds || a.key.localeCompare(b.key)
   })
@@ -325,6 +383,7 @@ export async function buildDailyReport({
     containerTypes: [...containers],
     excludedContainers: allRows.length - visible.length,
     timeSource: tempo ? 'tempo' : 'unavailable',
+    suggestion,
     target: { seconds: targetSecondsFor(date, hours), weekday: weekdayOf(date) },
     rows: visible,
     totals: {

@@ -66,9 +66,17 @@ La celda se recorta por ancho; el **tooltip** añade el recorrido de estados: `1
 
 **Tareas padre:** los tipos `HU`, `DT` y `Epic` solo agrupan trabajo, así que se ocultan salvo que tengan horas registradas. Se configuran en `JIRA_CONTAINER_TYPES` (separados por comas): si además quieres ocultar `BUG`, `SOP` o `Issue`, añádelos a esa lista.
 
+**Orden del listado:** primero lo tuyo, después lo asignado a otras personas o sin asignar. No se oculta nada —siguen ahí, con el nombre del asignado junto al título— pero queda fuera del camino principal.
+
 ### Imputar horas en Tempo
 
 En **Mi actividad**, la columna **HOY** es el botón. Sin tiempo muestra un reloj naranja; con tiempo, la duración subrayada. Al pulsarla se abre el diálogo con lo registrado ese día.
+
+Debajo del reloj aparece a veces un **tiempo sugerido** (`~20m`): la suma de los huecos entre tus propios cambios en esa incidencia ese día, recortando cada hueco a **45 minutos** para no contar tiempo muerto entre tarea y tarea. El tooltip muestra la línea temporal exacta (`12:00→12:20 (20m)`), así que siempre puedes ver de dónde sale el número.
+
+Si la incidencia **es tuya**, sigue en `DOING` y el informe es del día de hoy, el último cambio queda abierto y se cuenta **hasta el momento de mirar**: una tarea en `DOING` desde las 08:19 lleva casi dos horas. La ventana abierta se corta en la jornada configurada del día.
+
+Las demás filas pueden no mostrar nada, y es normal: si imputas en bloque (cinco incidencias a las 10:02) o la tarea ya está terminada, no hay intervalo que leer y no se inventa nada. Menos de un minuto tampoco se enseña: es ruido de dos clics seguidos.
 
 - Cada registro se puede **editar** (horas, minutos, descripción) y, si lo creó Bita, **borrar**.
 - Si solo hay un registro, el diálogo se abre directamente en edición.

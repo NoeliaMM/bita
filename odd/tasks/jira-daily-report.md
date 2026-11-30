@@ -19,6 +19,7 @@ Test runner: `npm run check:report` (node + assert, no dependencies).
 - **S11** — "un panel donde definir el tiempo de trabajo por día y en algun lugar ver si he imputado el tiempo suficiente". Jornada por día de la semana en **Configuración** (`data/settings.json`), progreso en el Dashboard y en Mi actividad, y `target` en la respuesta del informe (`0` = día no laborable).
 - **S12** — Afinar el criterio de "tocada": `updatedBy` sigue siendo el prefiltro, y cada incidencia candidata se enriquece leyendo `changelog` y `comment`, filtrando por autor y día, para desglosar transiciones, comentarios, worklogs y ediciones de campos. El tipo de incidencia no se muestra: ya va en el título.
 - **S13** — "añade otra pantalla donde aparezcan las tareas donde me mencionen, que esté escuchando y cuando entre alguna mencion nueva salte un aviso en la pantalla". Pantalla `/menciones`, sondeo cada 60 s desde el layout y aviso emergente; el filtro real es el nodo `mention` del ADF, no el texto del comentario.
+- **S14** — "debajo del icono de imputar tiempo, añade un tiempo sugerido segun las acciones que haya realizado en la tarea, tiempo entre cambios de transcion", corregido después con: "no me puedo basar en otras tareas, no tienen nada que ver. Quiero hacer una lectura mas real de los cmbios de estado por ejemplo". Regla: suma de los huecos entre los cambios propios del día en esa incidencia, cada hueco recortado a 45 min. Solo se lee la propia incidencia: nada de históricos ni de otras tareas. Si la incidencia es suya, sigue en `DOING` y el informe es de hoy, el último cambio queda abierto y se cuenta hasta ahora (recortado a la jornada del día). Sin cambios hoy no hay sugerencia. Es una pista de lectura, nunca un valor que se impute solo.
 
 ## Tasks
 
@@ -44,6 +45,7 @@ Test runner: `npm run check:report` (node + assert, no dependencies).
 | T18 | S12 | inline | done | `getIssueActivity` (changelog + comentarios) y columna "Qué hiciste" |
 | T19 | S13 | inline | done | `server/mentions.js` + `/api/mentions` (caché 15 s) |
 | T20 | S13 | inline | done | `useMentions` (sondeo 60 s), pantalla `/menciones`, aviso y contador |
+| T21 | S14 | inline | done | `events` con hora en `getIssueActivity`, `server/suggestions.js` (`suggestFromActivity`), `suggestedSeconds` por fila y `~tiempo` con tooltip de línea temporal bajo la columna HOY |
 
 ## Log
 
@@ -160,3 +162,29 @@ ln -sfn "/mnt/c/Users/Noelia Muñoz/Documents/09.Personal/bita" ~/bita
 Después, abrir OpenCode en `~/bita`. Queda pendiente: actualizar la ruta del comando `ln` en el README, `git init`, primer commit y publicar en GitHub. `gh` no está instalado; `git` sí (2.53).
 
 **L50** — Repo inicializado: `git init -b main`, `.gitattributes` (`text=auto`, `*.cmd eol=crlf`, `*.sh eol=lf`, binarios) y `core.filemode=false` por drvfs. Primer commit `06b7573`, 37 ficheros y 6606 líneas. Quedan ignorados `.env`, `data/`, `dist/` y `node_modules/`. Además se reparó el enlace `~/bita`: tras el `mv` de L49, WSL devolvía ENOENT con la ruta larga porque el dentry de 9p quedó cacheado; se recreó apuntando a la ruta corta 8.3 (`/mnt/c/Users/NOELIA~1/DOCUME~1/09D0CA~1.PER/bita`) y ya resuelve. Pendiente: remoto de GitHub.
+
+**L51 (usuario, literal)** — "ok, ahora vamos a añadir otr afuncionalidad, debajo del icono de imputar tiempo, añade un tiempo sugerido segun las acciones que haya realizado en la tarea, tiempo entre cambios de transcion...etc"
+
+**L52 — la premisa no se sostiene (medido, no opinado)**. Se extrajeron las líneas temporales reales del 27/11 (23 tocadas, 6 con tiempo) comparando acciones en Jira contra lo imputado en Tempo. Resultado: FOR-3497 y FOR-3496, con **una sola acción**, tienen 2h imputadas cada una; FOR-3495, con **3 acciones repartidas en 3h32**, tiene 0h. Los huecos son casi siempre `0h00` (operaciones en bloque a la misma hora) o `3h23` (tiempo muerto). Tres reglas de actividad probadas daban ~50 min de error medio por incidencia. Causa: Jira registra clics, no trabajo.
+
+**L53 — decisión (usuario)**: tiempo sugerido = **mediana de sus worklogs por tipo de incidencia** en los 60 días anteriores. Validado con datos reales: 288 worklogs, 218 incidencias, tipos resueltos 218/218 con 3 consultas `id in (...)`. Medianas: Pruebas 30m (n=88), Desarrollo 1h30 (n=59), Análisis 1h (n=51), Error 30m (n=28), SOP 30m (n=22), Tarea 2h13 (n=14). El día del informe queda fuera de la ventana para no usar como referencia lo que se está decidiendo. Coste: 4,5 s el informe completo, 1 llamada a Tempo + 3 a Jira.
+
+**L54** — Implementación sin dependencias nuevas: `server/suggestions.js` (`SUGGESTION_DAYS`, `shiftDate`, `median`, `loadTypeMedians`), `findIssueTypes` en `server/jira.js`, `suggestedSeconds`/`suggestionSamples` por fila y bloque `suggestion` en el informe, y el `~tiempo` bajo la columna HOY con tooltip de tipo y muestra. Si Tempo falla o no hay histórico, el informe se construye igual y no muestra pista: nunca se inventa un valor. `32/32` y build correcto. Pendiente de decidir: prellenar el diálogo al pulsar la sugerencia.
+
+**L55 (usuario, literal)** — "no, no me convence, no me puedo basar en otras tareas, no tienen nada que ver. Quiero hacer una lectura mas real de los cmbios de estado por ejemplo"
+
+**L56 — corrección aplicada**: se descarta la mediana por tipo (L53/L54) y se elimina del código: fuera `loadTypeMedians`, `findIssueTypes` y sus tests. El motivo de fondo sigue siendo cierto —comparar con otras tareas no dice nada de esta— y además el usuario tiene razón en lo importante: la lectura tiene que salir de la propia incidencia.
+
+Nueva regla: suma de los huecos entre los cambios propios del día, cada hueco recortado a 45 min. Para eso `getIssueActivity` deja de tirar los timestamps y devuelve `events` (`at`, `type`, `from`, `to`, `field`), ordenados. El tooltip del `~tiempo` muestra los intervalos reales (`12:00→12:20 (20m)`) y avisa cuando recorta.
+
+**L57 — límite medido, para no vender humo**: con datos reales solo el 10-20% de las filas tiene dos cambios separados en el tiempo. Del 27/11: 6 filas con algo que leer de 36, y un único intervalo útil (`FOR-3524`, 12:00→12:20, 21 min sugeridos frente a 15 imputados). Recuento por días: 24/11 11 de 62 (3h07), 25/11 5 de 56 (1h56), 26/11 9 de 49 (1h34), 30/11 6 de 26 (1h19). La causa es el uso real de Jira: transiciones en bloque a la misma hora y tareas de un solo clic. Por eso no se rellena con un mínimo artificial: cuando no hay intervalo, no hay sugerencia. `30/30` y build correcto.
+
+**L58 (usuario, literal)** — "si una tarea es mia y está en doing cuenta el tiemp hasta now"
+
+**L59** — Ventana abierta: cuando la fila es del usuario (`isMine`), el estado está activo (`DOING` / `In Progress`) y el informe es del día en curso, el último cambio queda abierto y se suma `now - últimoCambio`. Solo se aplica a hoy (`report.suggestion.openTracked`); en un día pasado no tiene sentido contar hasta ahora. La ventana abierta se recorta a la jornada del día (o a 480 min si el día no tiene objetivo). El tooltip añade `09:42→ahora (34m)`.
+
+Detalle observado al medir: había sugerencias de **menos de un minuto** que se pintaban como `~0h 00m` (dos clics seguidos). Se descartan por debajo de 60 s. Resultado real del 30/11: 4 de 26 filas con sugerencia — `FOR-3498` 1h57 (en DOING desde las 08:19), `FOR-1370` 34m, más dos tareas cerradas con huecos reales. `32/32` y build correcto.
+
+**L60 (usuario, literal)** — "las tareas asignadas a otros dejalas al final, las que mas me itneresan son las mias"
+
+**L61** — Orden del listado: `isMine` pasa a ser la primera clave de ordenación y `statusRank` la segunda. Sin esto, una tarea de otra persona en DOING se colaba antes que una mía en DONE. No se oculta nada: lo ajeno queda al final, con su asignado visible. Real del 30/11: 22 mías primero y luego 4 (tres de compañeros y una sin asignar). Test nuevo que fija justo el caso contrario (mía en DONE antes que de otra persona en DOING). `33/33` y build correcto.

@@ -221,6 +221,9 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
       worklogs: 0,
       fieldEdits: 0,
       editedFields: [],
+      // Linea temporal de lo que hizo el usuario ese dia, con hora. Se usa para
+      // el tiempo sugerido: los contadores de arriba no dicen cuando paso nada.
+      events: [],
     }
 
     for (const entry of history) {
@@ -231,13 +234,21 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
           if (item.fromString && item.toString) {
             activity.statusChanges.push({ from: item.fromString, to: item.toString })
           }
+          activity.events.push({
+            at: entry.created,
+            type: 'status',
+            from: item.fromString ?? '',
+            to: item.toString ?? '',
+          })
         } else if (item.field === 'worklog' || item.field === 'WorklogId') {
           activity.worklogs += 1
+          activity.events.push({ at: entry.created, type: 'worklog' })
         } else {
           activity.fieldEdits += 1
           if (item.field && !activity.editedFields.includes(item.field)) {
             activity.editedFields.push(item.field)
           }
+          activity.events.push({ at: entry.created, type: 'field', field: item.field ?? '' })
         }
       }
     }
@@ -245,8 +256,11 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
     for (const comment of comments) {
       if (comment.author?.accountId === accountId && sameDay(comment.created)) {
         activity.comments += 1
+        activity.events.push({ at: comment.created, type: 'comment' })
       }
     }
+
+    activity.events.sort((a, b) => String(a.at).localeCompare(String(b.at)))
 
     return activity
   }
