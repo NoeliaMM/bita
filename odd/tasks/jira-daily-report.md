@@ -158,3 +158,5 @@ ln -sfn "/mnt/c/Users/Noelia Muñoz/Documents/09.Personal/bita" ~/bita
 ```
 
 Después, abrir OpenCode en `~/bita`. Queda pendiente: actualizar la ruta del comando `ln` en el README, `git init`, primer commit y publicar en GitHub. `gh` no está instalado; `git` sí (2.53).
+
+**L50** — Repo inicializado: `git init -b main`, `.gitattributes` (`text=auto`, `*.cmd eol=crlf`, `*.sh eol=lf`, binarios) y `core.filemode=false` por drvfs. Primer commit `06b7573`, 37 ficheros y 6606 líneas. Quedan ignorados `.env`, `data/`, `dist/` y `node_modules/`. Además se reparó el enlace `~/bita`: tras el `mv` de L49, WSL devolvía ENOENT con la ruta larga porque el dentry de 9p quedó cacheado; se recreó apuntando a la ruta corta 8.3 (`/mnt/c/Users/NOELIA~1/DOCUME~1/09D0CA~1.PER/bita`) y ya resuelve. Pendiente: remoto de GitHub.
