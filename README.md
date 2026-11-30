@@ -58,7 +58,7 @@ Dos formas de consultar el mismo informe, ambas de **solo lectura** (no se escri
 1. Copia `.env.example` a `.env` y rellena `JIRA_BASE_URL`, `JIRA_EMAIL` y `JIRA_API_TOKEN`.
 2. Añade `TEMPO_API_TOKEN` para ver el tiempo. Es imprescindible: Tempo guarda sus worklogs en Jira a nombre de su cuenta de servicio, así que el autor real solo se conoce consultando la API de Tempo. Se crea en **Tempo → Settings → Data Access → API Integration → New Token**, con scope **Worklogs / View**. El token se muestra una sola vez y caduca a los 30 días por defecto.
 
-El **punto de color** junto a la clave indica el origen: verde = registrada hoy, azul = trabajada sin tiempo imputado, gris = asignada sin actividad. Las columnas **HOY** y **TOTAL** muestran lo imputado ese día y el acumulado de la incidencia hasta esa fecha, leído de Tempo en una sola consulta con todos los ids.
+El **punto de color** junto a la clave indica el origen: verde = registrada hoy, azul = trabajada sin tiempo imputado, gris = asignada sin actividad. Las columnas **HOY** y **TOTAL** muestran lo imputado ese día y el acumulado de la incidencia hasta esa fecha, leído de Tempo en una sola consulta con todos los ids. **ESTIMADO** es la estimación original de Jira (`timeoriginalestimate`); el tooltip añade lo que queda si difiere.
 
 Junto a ella, **Qué hiciste** desglosa la actividad real: transiciones de estado, comentarios, worklogs y ediciones de campos. Se calcula leyendo el changelog y los comentarios de cada incidencia tocada y filtrando por tu `accountId` y el día. Cuando solo aparece `edición de campos`, sabes que no hubo trabajo real: un cambio de etiqueta o de título cuenta igual para Jira, pero no para ti.
 

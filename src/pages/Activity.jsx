@@ -75,15 +75,16 @@ function suggestionTitle(row) {
 function IssueTable({ rows, siteUrl, empty, onImpute, assignmentsByKey }) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[720px] table-fixed text-left text-sm">
+      <table className="w-full min-w-[820px] table-fixed text-left text-sm">
         <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-400">
           <tr>
-            <th className="w-[12%] px-4 py-3 font-semibold">Incidencia</th>
-            <th className="w-[40%] px-4 py-3 font-semibold">Título</th>
+            <th className="w-[11%] px-4 py-3 font-semibold">Incidencia</th>
+            <th className="w-[35%] px-4 py-3 font-semibold">Título</th>
             <th className="w-[8%] px-4 py-3 font-semibold">Estado</th>
-            <th className="w-[12%] px-4 py-3 font-semibold">Hoy</th>
-            <th className="w-[10%] px-4 py-3 font-semibold">Total</th>
-            <th className="hidden w-[18%] px-4 py-3 font-semibold xl:table-cell">Qué hiciste</th>
+            <th className="w-[11%] px-4 py-3 font-semibold">Hoy</th>
+            <th className="w-[8%] px-4 py-3 font-semibold">Total</th>
+            <th className="w-[7%] px-4 py-3 font-semibold">Estimado</th>
+            <th className="hidden w-[20%] px-4 py-3 font-semibold xl:table-cell">Qué hiciste</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
@@ -149,6 +150,18 @@ function IssueTable({ rows, siteUrl, empty, onImpute, assignmentsByKey }) {
               <td className="truncate px-4 py-3 text-slate-500" title="Tiempo acumulado en la incidencia hasta esta fecha">
                 {row.totalSeconds ? formatDuration(row.totalSeconds) : '—'}
               </td>
+              <td
+                className="px-4 py-3"
+                title={row.estimateSeconds
+                  ? `Estimación${row.remainingSeconds !== row.estimateSeconds ? ` · quedan ${formatDuration(row.remainingSeconds)}` : ''}`
+                  : 'Sin estimación en Jira'}
+              >
+                {row.estimateSeconds ? (
+                  <span className="text-slate-600">{formatDuration(row.estimateSeconds)}</span>
+                ) : (
+                  <span className="text-slate-300">—</span>
+                )}
+              </td>
               <td className="hidden px-4 py-3 xl:table-cell">
                 {(row.activityParts ?? []).length === 0 ? (
                   <span className="text-xs text-slate-400">—</span>
@@ -174,7 +187,7 @@ function IssueTable({ rows, siteUrl, empty, onImpute, assignmentsByKey }) {
           ))}
           {rows.length === 0 && (
             <tr>
-              <td colSpan="6" className="px-5 py-12 text-center text-slate-400">{empty}</td>
+              <td colSpan="7" className="px-5 py-12 text-center text-slate-400">{empty}</td>
             </tr>
           )}
         </tbody>

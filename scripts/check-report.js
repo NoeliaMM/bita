@@ -1123,6 +1123,49 @@ await check('cada estado recibe su tono', async () => {
   assert.equal(statusTone(null), 'neutral')
 })
 
+await check('el informe trae la estimacion de Jira', async () => {
+  const ESTIMATED = {
+    id: '1001',
+    key: 'FOR-1',
+    fields: {
+      summary: 'Con estimacion',
+      issuetype: { name: 'Desarrollo' },
+      status: { name: 'DOING', statusCategory: { key: 'indeterminate' } },
+      assignee: { accountId: 'acc-me', displayName: 'Noelia' },
+      timeoriginalestimate: 14400,
+      timeestimate: 3600,
+    },
+  }
+  const PLAIN = {
+    id: '2002',
+    key: 'FOR-2',
+    fields: {
+      summary: 'Sin estimacion',
+      issuetype: { name: 'Desarrollo' },
+      status: { name: 'TO DO', statusCategory: { key: 'new' } },
+      assignee: { accountId: 'acc-me', displayName: 'Noelia' },
+    },
+  }
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': { status: 200, body: { issues: [ESTIMATED, PLAIN] } },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const report = await buildDailyReport({ jira, date: DATE })
+
+    const withEstimate = report.rows.find((row) => row.key === 'FOR-1')
+    assert.equal(withEstimate.estimateSeconds, 14400)
+    assert.equal(withEstimate.remainingSeconds, 3600)
+
+    const without = report.rows.find((row) => row.key === 'FOR-2')
+    assert.equal(without.estimateSeconds, 0, 'sin estimacion queda a cero')
+    assert.equal(without.remainingSeconds, 0)
+  } finally {
+    await stub.close()
+  }
+})
+
 const failed = results.filter((result) => !result.ok)
 for (const result of results) {
   console.log(`${result.ok ? 'PASS' : 'FAIL'} ${result.name}${result.ok ? '' : ` => ${result.message}`}`)

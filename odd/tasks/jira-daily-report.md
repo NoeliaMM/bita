@@ -202,3 +202,11 @@ Detalle observado al medir: había sugerencias de **menos de un minuto** que se 
 **L65** — Avisos de asignación sin estado de leído: «nueva» = asignada en las últimas 48 h, así que se apaga solo y no hace falta un botón que pueda quedarse muerto (lección de L38). Detección: JQL `assignee = currentUser() AND updated >= -2d` como prefiltro —asignar actualiza la incidencia— y verificación real en el changelog (`field: assignee`, `to` = mi cuenta, autor distinto). Se descarta la autoasignación. Un solo sondeo: `useMentions` pide menciones y asignaciones en paralelo cada 15 min. La campana suma ambos; el toast de asignación lleva a `/?tab=asignadas`.
 
 **L66** — Sprint: es el campo `customfield_10020` en esta instancia, con id variable. Se descubre una vez con `GET /rest/api/3/field` (nombre «Sprint», tipo array) y se cachea en el proceso; si no existe, el informe funciona igual sin sprint. `sprintOf` elige el `active` o, si no hay, el último. Agrupación: activo → futuro → resto, ordenando por número de incidencias (determinista, sin adivinar nombres), y `Sin sprint` al final. Real del 30/11: 16 asignadas abiertas en 3 grupos (13 / 2 / 1) y 1 asignación real de Jorge Lozano a las 08:57. `39/39` y build correcto.
+
+**L67 (usuario, literal)** — "añade una columan en el listado de actividad con el tiempo estimado de la tarea"
+
+**L68** — Columna **ESTIMADO** con `timeoriginalestimate` de Jira, y el restante (`timeestimate`) en el tooltip cuando difiere. Antes de pintarla se comprobó que el campo se usa en la instancia: las asignadas abiertas de hoy no tienen estimación, pero sí hay incidencias estimadas (`originalEstimate is not EMPTY` devuelve datos), así que la columna muestra guion cuando falta en vez de inventarse nada. Anchos reajustados a 7 columnas (11/35/8/7/11/8/20) y `min-w` de la tabla a 820 px. `41/41` y build correcto.
+
+**L69 (usuario, literal)** — "pon la columna estimado destrás del total"
+
+**L70** — Orden final de columnas: Incidencia · Título · Estado · Hoy · Total · Estimado · Qué hiciste. Anchos 11/35/8/11/8/7/20. La estimación queda al final porque se compara con lo imputado, no al revés: primero ves cuánto llevas, luego cuánto estaba previsto. `41/41` y build correcto.
