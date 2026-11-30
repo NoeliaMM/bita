@@ -1,9 +1,10 @@
 import { NavLink } from 'react-router-dom'
-import { Activity, AtSign, CalendarDays, Settings, Timer, X } from 'lucide-react'
+import { Activity, AtSign, CalendarDays, ListChecks, Settings, Timer, X } from 'lucide-react'
 
 const links = [
   { to: '/', label: 'Mi actividad', icon: Activity, end: true },
   { to: '/menciones', label: 'Menciones', icon: AtSign, badge: true },
+  { to: '/pendientes', label: 'Pendientes', icon: ListChecks },
 ]
 
 export default function Sidebar({ open, onClose, mentionsUnread = 0 }) {

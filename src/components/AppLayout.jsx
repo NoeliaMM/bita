@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
-import { AtSign, Bell, Menu, X } from 'lucide-react'
+import { AtSign, Bell, ListChecks, Menu, X } from 'lucide-react'
 import Sidebar from './Sidebar'
 import { useMentionsContext } from '../lib/MentionsProvider'
 
 const TITLES = {
   '/': 'Mi actividad',
   '/menciones': 'Menciones',
+  '/pendientes': 'Pendientes',
   '/configuracion': 'Configuración',
 }
 
@@ -14,14 +15,20 @@ export default function AppLayout() {
   const [menuOpen, setMenuOpen] = useState(false)
   const [toast, setToast] = useState(null)
   const { pathname } = useLocation()
-  const { unread, fresh } = useMentionsContext()
+  const { unread, fresh, assignments, freshAssignments } = useMentionsContext()
+  const alerts = unread + (assignments?.length ?? 0)
 
   useEffect(() => {
-    if (fresh.length === 0) return undefined
-    setToast({ count: fresh.length, first: fresh[0] })
+    if (freshAssignments.length > 0) {
+      setToast({ kind: 'assignment', count: freshAssignments.length, item: freshAssignments[0] })
+    } else if (fresh.length > 0) {
+      setToast({ kind: 'mention', count: fresh.length, item: fresh[0] })
+    } else {
+      return undefined
+    }
     const timer = setTimeout(() => setToast(null), 12000)
     return () => clearTimeout(timer)
-  }, [fresh])
+  }, [fresh, freshAssignments])
 
   return (
     <div className="min-h-screen bg-[#f7f8fc]">
@@ -36,13 +43,13 @@ export default function AppLayout() {
             <Link
               to="/menciones"
               className="relative rounded-xl border border-slate-200 p-2.5 text-slate-500 hover:bg-slate-50"
-              aria-label={unread > 0 ? `${unread} menciones sin leer` : 'Menciones'}
-              title={unread > 0 ? `${unread} menciones sin leer` : 'Menciones'}
+              aria-label={alerts > 0 ? `${alerts} avisos` : 'Avisos'}
+              title={alerts > 0 ? `${alerts} avisos` : 'Avisos'}
             >
               <Bell size={17} />
-              {unread > 0 && (
+              {alerts > 0 && (
                 <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
-                  {unread > 9 ? '9+' : unread}
+                  {alerts > 9 ? '9+' : alerts}
                 </span>
               )}
             </Link>
@@ -55,17 +62,23 @@ export default function AppLayout() {
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 w-[min(360px,calc(100vw-2.5rem))] rounded-2xl border border-blue-200 bg-white p-4 shadow-2xl">
           <div className="flex items-start gap-3">
-            <div className="rounded-xl bg-blue-50 p-2 text-blue-600"><AtSign size={16} /></div>
+            <div className="rounded-xl bg-blue-50 p-2 text-blue-600">
+              {toast.kind === 'assignment' ? <ListChecks size={16} /> : <AtSign size={16} />}
+            </div>
             <div className="min-w-0 flex-1">
               <p className="text-sm font-semibold text-slate-800">
-                {toast.count === 1 ? 'Mención nueva' : `${toast.count} menciones nuevas`}
+                {toast.kind === 'assignment'
+                  ? (toast.count === 1 ? 'Te han asignado una tarea' : `${toast.count} tareas asignadas`)
+                  : (toast.count === 1 ? 'Mención nueva' : `${toast.count} menciones nuevas`)}
               </p>
               <p className="mt-1 truncate text-xs text-slate-500">
-                {toast.first.issueKey}{toast.first.author ? ` · ${toast.first.author}` : ''}
+                {toast.kind === 'assignment'
+                  ? `${toast.item.key}${toast.item.by?.displayName ? ` · ${toast.item.by.displayName}` : ''}`
+                  : `${toast.item.issueKey}${toast.item.author ? ` · ${toast.item.author}` : ''}`}
               </p>
               <div className="mt-3 flex gap-2">
                 <Link
-                  to="/menciones"
+                  to={toast.kind === 'assignment' ? '/?tab=asignadas' : '/menciones'}
                   onClick={() => setToast(null)}
                   className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
                 >

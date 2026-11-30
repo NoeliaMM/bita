@@ -20,6 +20,8 @@ Test runner: `npm run check:report` (node + assert, no dependencies).
 - **S12** — Afinar el criterio de "tocada": `updatedBy` sigue siendo el prefiltro, y cada incidencia candidata se enriquece leyendo `changelog` y `comment`, filtrando por autor y día, para desglosar transiciones, comentarios, worklogs y ediciones de campos. El tipo de incidencia no se muestra: ya va en el título.
 - **S13** — "añade otra pantalla donde aparezcan las tareas donde me mencionen, que esté escuchando y cuando entre alguna mencion nueva salte un aviso en la pantalla". Pantalla `/menciones`, sondeo cada 60 s desde el layout y aviso emergente; el filtro real es el nodo `mention` del ADF, no el texto del comentario.
 - **S14** — "debajo del icono de imputar tiempo, añade un tiempo sugerido segun las acciones que haya realizado en la tarea, tiempo entre cambios de transcion", corregido después con: "no me puedo basar en otras tareas, no tienen nada que ver. Quiero hacer una lectura mas real de los cmbios de estado por ejemplo". Regla: suma de los huecos entre los cambios propios del día en esa incidencia, cada hueco recortado a 45 min. Solo se lee la propia incidencia: nada de históricos ni de otras tareas. Si la incidencia es suya, sigue en `DOING` y el informe es de hoy, el último cambio queda abierto y se cuenta hasta ahora (recortado a la jornada del día). Sin cambios hoy no hay sugerencia. Es una pista de lectura, nunca un valor que se impute solo.
+- **S15** — "Me gusta la 4" (de una lista de ideas de productividad): lista local de pendientes que no son tickets, con casillas, fuera de Jira y de Tempo. Crear, marcar hecho, devolver a pendiente y borrar. Persistencia en `data/tasks.json`.
+- **S16** — "me gustaria añadir en algun lugar que la app me notifique cuando un compañero me ha asignado una tarea" + "en asignadas, clasifica por sprint... lo digo por tener prioridades". Campana y toast para asignaciones de las últimas 48 h (prefiltro `updated >= -2d` y verificación en el changelog), etiqueta `nueva` en la fila, y la pestaña Asignadas agrupada por sprint con el activo primero.
 
 ## Tasks
 
@@ -46,6 +48,8 @@ Test runner: `npm run check:report` (node + assert, no dependencies).
 | T19 | S13 | inline | done | `server/mentions.js` + `/api/mentions` (caché 15 s) |
 | T20 | S13 | inline | done | `useMentions` (sondeo 60 s), pantalla `/menciones`, aviso y contador |
 | T21 | S14 | inline | done | `events` con hora en `getIssueActivity`, `server/suggestions.js` (`suggestFromActivity`), `suggestedSeconds` por fila y `~tiempo` con tooltip de línea temporal bajo la columna HOY |
+| T22 | S15 | inline | done | `server/tasks.js`, rutas `/api/tasks`, pantalla `/pendientes` y `data/tasks.json` |
+| T23 | S16 | inline | done | `server/assignments.js`, `/api/assignments`, campana y toast en `AppLayout`, `nueva` y subtablas por sprint en Mi actividad |
 
 ## Log
 
@@ -188,3 +192,13 @@ Detalle observado al medir: había sugerencias de **menos de un minuto** que se 
 **L60 (usuario, literal)** — "las tareas asignadas a otros dejalas al final, las que mas me itneresan son las mias"
 
 **L61** — Orden del listado: `isMine` pasa a ser la primera clave de ordenación y `statusRank` la segunda. Sin esto, una tarea de otra persona en DOING se colaba antes que una mía en DONE. No se oculta nada: lo ajeno queda al final, con su asignado visible. Real del 30/11: 22 mías primero y luego 4 (tres de compañeros y una sin asignar). Test nuevo que fija justo el caso contrario (mía en DONE antes que de otra persona en DOING). `33/33` y build correcto.
+
+**L62 (usuario, literal)** — "de momento la 1 no, no quiero estar pendiente de otra app, esta la usare para imputar al final del dia o en momentos determiandos. Me gusta la 4"
+
+**L63** — Se descarta el cronómetro manual (idea 1): el usuario no quiere una segunda app que atender, y esta la usa al cerrar el día o en momentos concretos. Se implementa la idea 4 con el mínimo viable: `server/tasks.js` (`createTasks`, normalización de texto, tope de 200), rutas `GET/POST /api/tasks` y `PATCH/DELETE /api/tasks/{id}`, y pantalla `/pendientes` con alta por Enter, marcar hecho, devolver y borrar. Sin fechas, sin prioridades, sin proyectos: en cuanto crezca compite con Jira y pierde. `data/tasks.json` queda en `data/`, ignorado por git. `34/34` y build correcto.
+
+**L64 (usuario, literal)** — "ok, pero en asignadas, clasifica por sprint, me da igual como lo hagas, por subtablas o tablas diferntes, lo digo por tener prioridades"
+
+**L65** — Avisos de asignación sin estado de leído: «nueva» = asignada en las últimas 48 h, así que se apaga solo y no hace falta un botón que pueda quedarse muerto (lección de L38). Detección: JQL `assignee = currentUser() AND updated >= -2d` como prefiltro —asignar actualiza la incidencia— y verificación real en el changelog (`field: assignee`, `to` = mi cuenta, autor distinto). Se descarta la autoasignación. Un solo sondeo: `useMentions` pide menciones y asignaciones en paralelo cada 15 min. La campana suma ambos; el toast de asignación lleva a `/?tab=asignadas`.
+
+**L66** — Sprint: es el campo `customfield_10020` en esta instancia, con id variable. Se descubre una vez con `GET /rest/api/3/field` (nombre «Sprint», tipo array) y se cachea en el proceso; si no existe, el informe funciona igual sin sprint. `sprintOf` elige el `active` o, si no hay, el último. Agrupación: activo → futuro → resto, ordenando por número de incidencias (determinista, sin adivinar nombres), y `Sin sprint` al final. Real del 30/11: 16 asignadas abiertas en 3 grupos (13 / 2 / 1) y 1 asignación real de Jorge Lozano a las 08:57. `39/39` y build correcto.

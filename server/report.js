@@ -183,6 +183,7 @@ function toRow(issue, containers) {
     entries: 0,
     suggestedSeconds: 0,
     suggestion: emptySuggestion(),
+    sprint: null,
   }
 }
 
@@ -219,6 +220,7 @@ export async function buildDailyReport({
     let row = rows.get(id)
     if (!row) {
       row = toRow(issue, containerKeys)
+      row.sprint = jira.sprintOf?.(issue) ?? null
       rows.set(id, row)
       sourceIssues.set(id, issue)
     }
@@ -273,6 +275,7 @@ export async function buildDailyReport({
           entries: 0,
           suggestedSeconds: 0,
           suggestion: emptySuggestion(),
+          sprint: null,
         }
     row.logged = true
     row.mySeconds += sumSeconds(entries)

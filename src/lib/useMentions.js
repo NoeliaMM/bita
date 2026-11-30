@@ -23,6 +23,13 @@ function writeSeen(ids) {
   }
 }
 
+async function getJson(url) {
+  const response = await fetch(url)
+  const data = await response.json().catch(() => null)
+  if (!response.ok) throw new Error(data?.error || `Error HTTP ${response.status}`)
+  return data
+}
+
 /**
  * Reuses the previous object when nothing changed, so React keeps those rows
  * mounted instead of rebuilding the whole list on every poll.
@@ -44,33 +51,61 @@ export function mergeMentions(previous, incoming) {
   })
 }
 
+/** Mismo truco que las menciones: identidad estable mientras no cambie nada. */
+export function mergeAssignments(previous, incoming) {
+  const byId = new Map(previous.map((item) => [item.id, item]))
+  return incoming.map((item) => {
+    const old = byId.get(item.id)
+    if (old && old.at === item.at && old.status === item.status && old.summary === item.summary) {
+      return old
+    }
+    return item
+  })
+}
+
 /**
- * Polls the mentions endpoint and reports what is new since the last look.
+ * Polls mentions and assignments together: one timer, one refreshing flag.
+ * Mentions carry a read state; assignments do not. "New" there means "assigned
+ * in the last hours", so it switches itself off and needs no dead button.
+ *
  * The first poll of a session never announces anything: it only seeds state,
- * so opening the app does not fire a toast for old mentions.
+ * so opening the app does not fire toasts for old items.
  */
 export function useMentions({ intervalMs = POLL_MS, enabled = true } = {}) {
   const [state, setState] = useState({
     mentions: [],
+    assignments: [],
     initial: true,
     refreshing: false,
     error: '',
+    assignmentError: '',
     fresh: [],
+    freshAssignments: [],
     unread: 0,
     unreadIds: [],
   })
   const seenRef = useRef(null)
   const notifiedRef = useRef(new Set())
+  const notifiedAssignmentsRef = useRef(new Set())
   const firstPollRef = useRef(true)
 
   const load = useCallback(async ({ refresh = false } = {}) => {
     setState((current) => ({ ...current, refreshing: true }))
-    try {
-      const response = await fetch(`/api/mentions${refresh ? '?refresh=1' : ''}`)
-      const data = await response.json().catch(() => null)
-      if (!response.ok) throw new Error(data?.error || `Error HTTP ${response.status}`)
+    const query = refresh ? '?refresh=1' : ''
+    const first = firstPollRef.current
 
-      const incoming = data.mentions ?? []
+    const [mentionsResult, assignmentsResult] = await Promise.allSettled([
+      getJson(`/api/mentions${query}`),
+      getJson(`/api/assignments${query}`),
+    ])
+    firstPollRef.current = false
+
+    let mentionsError = ''
+    let assignmentError = ''
+
+    let mentionsPatch = {}
+    if (mentionsResult.status === 'fulfilled') {
+      const incoming = mentionsResult.value.mentions ?? []
       const ids = incoming.map((item) => item.id)
 
       if (seenRef.current === null) {
@@ -80,25 +115,42 @@ export function useMentions({ intervalMs = POLL_MS, enabled = true } = {}) {
         seenRef.current = readSeen() ?? new Set()
       }
 
-      const fresh = firstPollRef.current
-        ? []
-        : incoming.filter((item) => !notifiedRef.current.has(item.id))
-      firstPollRef.current = false
+      const fresh = first ? [] : incoming.filter((item) => !notifiedRef.current.has(item.id))
       for (const item of incoming) notifiedRef.current.add(item.id)
-
       const unreadIds = ids.filter((id) => !seenRef.current.has(id))
-      setState((current) => ({
+
+      mentionsPatch = (current) => ({
         mentions: mergeMentions(current.mentions, incoming),
-        initial: false,
-        refreshing: false,
-        error: '',
         fresh,
         unread: unreadIds.length,
         unreadIds,
-      }))
-    } catch (cause) {
-      setState((current) => ({ ...current, initial: false, refreshing: false, error: cause.message }))
+      })
+    } else {
+      mentionsError = mentionsResult.reason?.message || String(mentionsResult.reason)
     }
+
+    let assignmentsPatch = {}
+    if (assignmentsResult.status === 'fulfilled') {
+      const incoming = assignmentsResult.value.assignments ?? []
+      const fresh = first ? [] : incoming.filter((item) => !notifiedAssignmentsRef.current.has(item.id))
+      for (const item of incoming) notifiedAssignmentsRef.current.add(item.id)
+      assignmentsPatch = (current) => ({
+        assignments: mergeAssignments(current.assignments, incoming),
+        freshAssignments: fresh,
+      })
+    } else {
+      assignmentError = assignmentsResult.reason?.message || String(assignmentsResult.reason)
+    }
+
+    setState((current) => ({
+      ...current,
+      ...mentionsPatch(current),
+      ...assignmentsPatch(current),
+      initial: false,
+      refreshing: false,
+      error: mentionsError,
+      assignmentError,
+    }))
   }, [])
 
   useEffect(() => {

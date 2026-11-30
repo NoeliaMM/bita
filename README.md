@@ -100,6 +100,20 @@ El estado de lectura se guarda en `localStorage` (`bita.mentions.seen.v2`) y **s
 
 El estado de lectura empieza **vacío**: todo lo que no hayas marcado aparece como nuevo. Lo que sí se siembra al arrancar es el aviso emergente, para no disparar toasts con menciones antiguas al abrir la app.
 
+### Asignaciones
+
+La campana de la cabecera cuenta también las tareas que un compañero te ha asignado en las últimas **48 horas**. El aviso emergente dice quién te la pasó, y en **Mi actividad → Asignadas** esas filas llevan la etiqueta `nueva`.
+
+Jira no tiene filtro «asignada por», así que se prefiltra con `assignee = currentUser() AND updated >= -2d` —asignar actualiza la incidencia— y la certeza sale del `changelog`: una entrada de `assignee` con `to` = tu cuenta y autor distinto de ti. Si te la asignas tú, no avisa. No hay botón de «marcar como leído»: «nueva» significa «en las últimas 48 horas» y se apaga solo.
+
+La pestaña **Asignadas** se agrupa por sprint: primero el activo, después el resto por volumen de trabajo, y el backlog (`Sin sprint`) al final.
+
+### Pendientes
+
+La pantalla **Pendientes** recoge los cabos sueltos que no son tickets: llamar a soporte, pedir un alta, avisar de algo. Se añaden con una línea de texto, se marcan con un clic y quedan en **Hechos**, desde donde se pueden devolver a la lista.
+
+Vive fuera de Jira a propósito: si algo necesita seguimiento serio, es una incidencia. Aquí solo lo que se perdería por no apuntarlo. Se guarda en `data/tasks.json`, ignorado por git.
+
 ### Jornada laboral
 
 En **Configuración** defines las horas objetivo de cada día de la semana. Por defecto: 8 h de lunes a jueves y 7 h el viernes, fines de semana a 0. Se guarda en `data/settings.json` (ignorado por git).
@@ -119,6 +133,7 @@ No hay datos locales. La actividad y el tiempo se consultan a Jira y Tempo en ca
 - [x] Imputar horas en Tempo desde la interfaz
 - [x] Informe diario de solo lectura en la terminal (`npm run report`)
 - [x] Conexión segura: API local, credenciales fuera del navegador
+- [x] Pendientes fuera de Jira (llamadas, recados)
 - [ ] Informes semanales y mensuales
 
 ## OpenCode

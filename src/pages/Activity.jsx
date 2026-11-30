@@ -1,16 +1,30 @@
 import { useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Activity as ActivityIcon, AlarmClock, AlarmClockPlus, AlertTriangle, Clock3, ExternalLink, ListChecks, RefreshCw, Search } from 'lucide-react'
 import ImputeDialog from '../components/ImputeDialog'
 import StatCard from '../components/StatCard'
 import { localDateString } from '../lib/dates'
 import { useDailyReport } from '../lib/useDailyReport'
-import { formatDuration, isOpenAssigned, originLabel, workedToday } from '../lib/activityView'
+import { STATUS_TONE, describeAssignment, formatDuration, groupBySprint, isOpenAssigned, originLabel, statusTone, workedToday } from '../lib/activityView'
+import { useMentionsContext } from '../lib/MentionsProvider'
 
 const TABS = [
   { id: 'worked', label: 'Trabajado' },
   { id: 'pending', label: 'Sin imputar' },
   { id: 'assigned', label: 'Asignadas' },
 ]
+
+const SPRINT_DOT = {
+  active: 'bg-blue-500',
+  future: 'bg-amber-400',
+  closed: 'bg-slate-300',
+}
+
+const SPRINT_ACCENT = {
+  active: 'border-l-blue-500',
+  future: 'border-l-amber-400',
+  closed: 'border-l-slate-300',
+}
 
 const ORIGIN_DOT = {
   Registrada: { tone: 'bg-emerald-500', hint: 'Tiempo registrado hoy' },
@@ -58,15 +72,15 @@ function suggestionTitle(row) {
   return `Tiempo entre tus cambios de estado: ${parts.join(' · ')}${capped}`
 }
 
-function IssueTable({ rows, siteUrl, empty, onImpute }) {
+function IssueTable({ rows, siteUrl, empty, onImpute, assignmentsByKey }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full min-w-[720px] table-fixed text-left text-sm">
         <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-400">
           <tr>
             <th className="w-[12%] px-4 py-3 font-semibold">Incidencia</th>
-            <th className="w-[38%] px-4 py-3 font-semibold">Título</th>
-            <th className="w-[10%] px-4 py-3 font-semibold">Estado</th>
+            <th className="w-[40%] px-4 py-3 font-semibold">Título</th>
+            <th className="w-[8%] px-4 py-3 font-semibold">Estado</th>
             <th className="w-[12%] px-4 py-3 font-semibold">Hoy</th>
             <th className="w-[10%] px-4 py-3 font-semibold">Total</th>
             <th className="hidden w-[18%] px-4 py-3 font-semibold xl:table-cell">Qué hiciste</th>
@@ -78,6 +92,14 @@ function IssueTable({ rows, siteUrl, empty, onImpute }) {
               <td className="px-4 py-3"><KeyCell row={row} siteUrl={siteUrl} /></td>
               <td className="px-4 py-3">
                 <div className="flex items-center gap-2">
+                  {assignmentsByKey?.has(row.key) && (
+                    <span
+                      title={describeAssignment(assignmentsByKey.get(row.key))}
+                      className="shrink-0 rounded-full bg-blue-600 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white"
+                    >
+                      nueva
+                    </span>
+                  )}
                   <span className="min-w-0 truncate text-slate-800" title={row.summary}>{row.summary}</span>
                   {!row.isMine && !row.key.startsWith('#') && (
                     <span className="max-w-[120px] shrink-0 truncate text-xs text-slate-400" title={row.assignee || 'Sin asignar'}>
@@ -86,7 +108,18 @@ function IssueTable({ rows, siteUrl, empty, onImpute }) {
                   )}
                 </div>
               </td>
-              <td className="truncate px-4 py-3 text-slate-500" title={row.status}>{row.status || '—'}</td>
+              <td className="px-4 py-3">
+                {row.status ? (
+                  <span
+                    title={row.status}
+                    className={`inline-block max-w-full truncate rounded-full px-2 py-0.5 align-middle text-[11px] font-semibold ring-1 ${STATUS_TONE[statusTone(row.status)]}`}
+                  >
+                    {row.status}
+                  </span>
+                ) : (
+                  <span className="text-slate-400">—</span>
+                )}
+              </td>
               <td className="px-4 py-3">
                 <div className="flex flex-col items-start gap-0.5">
                   <button
@@ -153,9 +186,15 @@ function IssueTable({ rows, siteUrl, empty, onImpute }) {
 export default function Activity() {
   const [date, setDate] = useState(localDateString())
   const [query, setQuery] = useState('')
-  const [tab, setTab] = useState('worked')
+  const [searchParams] = useSearchParams()
+  const [tab, setTab] = useState(searchParams.get('tab') === 'asignadas' ? 'assigned' : 'worked')
   const [imputing, setImputing] = useState(null)
   const { report, error, loading, refreshing, reload } = useDailyReport(date)
+  const { assignments } = useMentionsContext()
+  const assignmentsByKey = useMemo(
+    () => new Map((assignments ?? []).map((item) => [item.key, item])),
+    [assignments],
+  )
 
   const { worked, pending, assigned } = useMemo(() => {
     if (!report) return { worked: [], pending: [], assigned: [] }
@@ -173,6 +212,11 @@ export default function Activity() {
     if (!needle) return source
     return source.filter((row) => `${row.key} ${row.summary} ${row.status}`.toLowerCase().includes(needle))
   }, [tab, worked, pending, assigned, query])
+
+  const sprintGroups = useMemo(
+    () => (tab === 'assigned' ? groupBySprint(visible) : []),
+    [tab, visible],
+  )
 
   const counts = { worked: worked.length, pending: pending.length, assigned: assigned.length }
   const targetSeconds = report?.target?.seconds ?? 0
@@ -293,9 +337,40 @@ export default function Activity() {
           </div>
         </div>
 
+        {tab === 'assigned' && sprintGroups.length > 0 ? (
+          <div>
+            {sprintGroups.map((group) => (
+              <div key={group.name || 'sin-sprint'} className="border-t border-slate-200 first:border-t-0">
+                <div className={`flex items-center justify-between border-l-4 ${SPRINT_ACCENT[group.state] ?? 'border-l-slate-300'} bg-slate-100/80 px-4 py-2.5`}>
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <span className={`h-2 w-2 shrink-0 rounded-full ${SPRINT_DOT[group.state] ?? 'bg-slate-300'}`} />
+                    <span className="truncate text-xs font-bold uppercase tracking-wide text-slate-700">
+                      {group.name || 'Sin sprint'}
+                    </span>
+                    {group.state === 'future' && (
+                      <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-700">
+                        próximo
+                      </span>
+                    )}
+                  </span>
+                  <span className="ml-3 shrink-0 rounded-full bg-white px-2 py-0.5 text-[11px] font-bold text-slate-600 shadow-sm ring-1 ring-slate-200">
+                    {group.rows.length}
+                  </span>
+                </div>
+                <IssueTable
+                  rows={group.rows}
+                  siteUrl={report?.siteUrl}
+                  assignmentsByKey={assignmentsByKey}
+                  onImpute={setImputing}
+                />
+              </div>
+            ))}
+          </div>
+        ) : (
         <IssueTable
           rows={visible}
           siteUrl={report?.siteUrl}
+          assignmentsByKey={assignmentsByKey}
           onImpute={setImputing}
           empty={
             loading
@@ -309,6 +384,7 @@ export default function Activity() {
                   : 'Sin actividad para esa fecha.'
           }
         />
+        )}
       </section>
 
       {imputing && (

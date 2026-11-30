@@ -8,6 +8,9 @@ import { createTempoClient } from '../server/tempo.js'
 import { createLedger } from '../server/ledger.js'
 import { createApiHandler } from '../server/api.js'
 import { createSettings, DEFAULT_HOURS, targetSecondsFor } from '../server/settings.js'
+import { createTasks } from '../server/tasks.js'
+import { buildAssignments } from '../server/assignments.js'
+import { groupBySprint, statusTone } from '../src/lib/activityView.js'
 import { buildDailyReport, formatDuration, sumSeconds } from '../server/report.js'
 import { suggestFromActivity, isActiveStatus, SUGGESTION_MAX_GAP_MINUTES } from '../server/suggestions.js'
 
@@ -914,6 +917,210 @@ await check('lo asignado a otros queda al final del listado', async () => {
   } finally {
     await stub.close()
   }
+})
+
+await check('los pendientes se crean, se marcan y se borran', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bita-'))
+  const file = join(dir, 'tasks.json')
+  const tasks = createTasks(file)
+  const handler = createApiHandler({ services: { tasks } })
+
+  const empty = mockResponse()
+  await handler(mockRequest('GET', '/api/tasks'), empty)
+  assert.equal(empty.statusCode, 200)
+  assert.deepEqual(JSON.parse(empty.body).tasks, [])
+
+  const created = mockResponse()
+  await handler(mockRequest('POST', '/api/tasks', { text: '  llamar   a   soporte  ' }), created)
+  assert.equal(created.statusCode, 201)
+  const task = JSON.parse(created.body).task
+  assert.equal(task.text, 'llamar a soporte', 'normaliza los espacios')
+  assert.equal(task.done, false)
+
+  const blank = mockResponse()
+  await handler(mockRequest('POST', '/api/tasks', { text: '   ' }), blank)
+  assert.equal(blank.statusCode, 400, 'un pendiente vacio no vale')
+
+  const done = mockResponse()
+  await handler(mockRequest('PATCH', `/api/tasks/${task.id}`, { done: true }), done)
+  assert.equal(done.statusCode, 200)
+  assert.equal(JSON.parse(done.body).task.done, true)
+  assert.ok(JSON.parse(done.body).task.doneAt, 'guarda cuando se cerro')
+
+  const restored = mockResponse()
+  await handler(mockRequest('PATCH', `/api/tasks/${task.id}`, { done: false }), restored)
+  assert.equal(JSON.parse(restored.body).task.done, false)
+  assert.equal(JSON.parse(restored.body).task.doneAt, '')
+
+  const missing = mockResponse()
+  await handler(mockRequest('PATCH', '/api/tasks/no-existe', { done: true }), missing)
+  assert.equal(missing.statusCode, 404)
+
+  const removed = mockResponse()
+  await handler(mockRequest('DELETE', `/api/tasks/${task.id}`), removed)
+  assert.equal(removed.statusCode, 200)
+  assert.deepEqual(createTasks(file).list(), [], 'se persiste en disco')
+})
+
+await check('detecta una asignacion de un companero y descarta la propia', async () => {
+  const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString()
+  const MINE = { id: '1001', key: 'FOR-1', fields: { summary: 'De Ana', status: { name: 'TO DO' } } }
+  const SELF = { id: '2002', key: 'FOR-2', fields: { summary: 'Me la puse yo', status: { name: 'TO DO' } } }
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': { status: 200, body: { issues: [MINE, SELF] } },
+    'GET /rest/api/3/issue/FOR-1/changelog': {
+      status: 200,
+      body: {
+        startAt: 0,
+        maxResults: 100,
+        total: 1,
+        values: [{
+          id: 'c1',
+          author: { accountId: 'acc-other', displayName: 'Ana Perez' },
+          created: hourAgo,
+          items: [{ field: 'assignee', fromString: 'Ana Perez', toString: 'Noelia', to: 'acc-me' }],
+        }],
+      },
+    },
+    'GET /rest/api/3/issue/FOR-2/changelog': {
+      status: 200,
+      body: {
+        startAt: 0,
+        maxResults: 100,
+        total: 1,
+        values: [{
+          id: 'c2',
+          author: { accountId: 'acc-me', displayName: 'Noelia' },
+          created: hourAgo,
+          items: [{ field: 'assignee', fromString: '', toString: 'Noelia', to: 'acc-me' }],
+        }],
+      },
+    },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const result = await buildAssignments({ jira, accountId: 'acc-me' })
+    assert.equal(result.assignments.length, 1, 'la autoasignacion no cuenta')
+    assert.equal(result.assignments[0].key, 'FOR-1')
+    assert.equal(result.assignments[0].by.displayName, 'Ana Perez')
+    assert.equal(result.assignments[0].from, 'Ana Perez')
+    assert.equal(result.failed, false)
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('una asignacion vieja queda fuera de la ventana', async () => {
+  const longAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString()
+  const ISSUE_OLD = { id: '1001', key: 'FOR-1', fields: { summary: 'Vieja', status: { name: 'TO DO' } } }
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': { status: 200, body: { issues: [ISSUE_OLD] } },
+    'GET /rest/api/3/issue/FOR-1/changelog': {
+      status: 200,
+      body: {
+        startAt: 0,
+        maxResults: 100,
+        total: 1,
+        values: [{
+          id: 'c1',
+          author: { accountId: 'acc-other', displayName: 'Ana Perez' },
+          created: longAgo,
+          items: [{ field: 'assignee', toString: 'Noelia', to: 'acc-me' }],
+        }],
+      },
+    },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const result = await buildAssignments({ jira, accountId: 'acc-me' })
+    assert.equal(result.assignments.length, 0)
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('el informe trae el sprint de cada incidencia', async () => {
+  const SPRINTED = {
+    id: '1001',
+    key: 'FOR-1',
+    fields: {
+      summary: 'En sprint',
+      issuetype: { name: 'Desarrollo' },
+      status: { name: 'DOING', statusCategory: { key: 'indeterminate' } },
+      assignee: { accountId: 'acc-me', displayName: 'Noelia' },
+      customfield_10020: [{ name: '9.10 (NOV 26)', state: 'active' }],
+    },
+  }
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'GET /rest/api/3/field': {
+      status: 200,
+      body: [{ id: 'customfield_10020', name: 'Sprint', custom: true, schema: { type: 'array' } }],
+    },
+    'POST /rest/api/3/search/jql': { status: 200, body: { issues: [SPRINTED] } },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const report = await buildDailyReport({ jira, date: DATE })
+    assert.deepEqual(report.rows[0].sprint, { name: '9.10 (NOV 26)', state: 'active' })
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('agrupa por sprint con el activo primero y el backlog al final', async () => {
+  const rows = [
+    { key: 'A-1', sprint: null },
+    { key: 'B-1', sprint: { name: 'Sprint 9.11', state: 'future' } },
+    { key: 'C-1', sprint: { name: 'Sprint 9.10', state: 'active' } },
+    { key: 'C-2', sprint: { name: 'Sprint 9.10', state: 'active' } },
+  ]
+  const groups = groupBySprint(rows)
+  assert.deepEqual(groups.map((group) => group.name), ['Sprint 9.10', 'Sprint 9.11', ''])
+  assert.equal(groups[0].rows.length, 2, 'agrupa las del mismo sprint')
+  assert.deepEqual(groupBySprint([]), [])
+})
+
+await check('/api/assignments devuelve los avisos de asignacion', async () => {
+  let asked = null
+  const fakeJira = {
+    getMyself: async () => ME,
+    getSiteUrl: () => 'https://jira.example',
+    findRecentAssignments: async ({ days }) => {
+      asked = days
+      return { issues: [], jql: `assignee = currentUser() AND updated >= -${days}d`, failed: false }
+    },
+    getAssignmentChange: async () => null,
+    sprintOf: () => null,
+  }
+  const handler = createApiHandler({ services: { jira: fakeJira } })
+
+  const ok = mockResponse()
+  await handler(mockRequest('GET', '/api/assignments'), ok)
+  assert.equal(ok.statusCode, 200)
+  const body = JSON.parse(ok.body)
+  assert.deepEqual(body.assignments, [])
+  assert.equal(body.windowHours, 48)
+  assert.equal(body.siteUrl, 'https://jira.example')
+  assert.equal(asked, 2)
+
+  const bad = mockResponse()
+  await handler(mockRequest('GET', '/api/assignments?days=99'), bad)
+  assert.equal(bad.statusCode, 400)
+})
+
+await check('cada estado recibe su tono', async () => {
+  assert.equal(statusTone('DOING'), 'doing')
+  assert.equal(statusTone('In Progress'), 'doing')
+  assert.equal(statusTone('BLOCKED'), 'blocked')
+  assert.equal(statusTone('FAILED'), 'failed')
+  assert.equal(statusTone('DONE'), 'done')
+  assert.equal(statusTone('PENDING'), 'pending')
+  assert.equal(statusTone('TO DO'), 'neutral', 'TO DO no se resalta')
+  assert.equal(statusTone(''), 'neutral')
+  assert.equal(statusTone(null), 'neutral')
 })
 
 const failed = results.filter((result) => !result.ok)

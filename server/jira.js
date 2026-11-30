@@ -133,7 +133,7 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
   async function findTouchedIssues(date, accountId) {
     const jqlDate = date.replaceAll('-', '/')
     const user = String(accountId ?? '').trim()
-    const fields = ['summary', 'status', 'issuetype', 'updated', 'creator', 'created', 'assignee']
+    const fields = await withSprint(['summary', 'status', 'issuetype', 'updated', 'creator', 'created', 'assignee'])
     const attempts = [
       {
         jql: `issue in updatedBy("${user}", "${jqlDate}") ORDER BY updated DESC`,
@@ -156,7 +156,7 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
   }
 
   async function getIssue(idOrKey, fields = ['summary', 'status', 'issuetype', 'updated']) {
-    const params = new URLSearchParams({ fields: fields.join(',') })
+    const params = new URLSearchParams({ fields: (await withSprint(fields)).join(',') })
     const result = await request(`/issue/${encodeURIComponent(idOrKey)}?${params.toString()}`)
     if (result.status !== 200) {
       throw new Error(describeFailure(`GET /issue/${idOrKey}`, result))
@@ -165,12 +165,86 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
   }
 
   /**
+   * The sprint lives in a custom field whose id changes per instance
+   * (customfield_10020 here). It is resolved once and cached for the process.
+   */
+  let sprintFieldId
+  async function getSprintFieldId() {
+    if (sprintFieldId !== undefined) return sprintFieldId
+    sprintFieldId = null
+    const result = await request('/field')
+    if (result.status === 200 && Array.isArray(result.data)) {
+      const found = result.data.find((field) => field.name === 'Sprint' && field.schema?.type === 'array')
+        ?? result.data.find((field) => field.name === 'Sprint')
+      if (found?.id) sprintFieldId = found.id
+    }
+    return sprintFieldId
+  }
+
+  /** Appends the sprint custom field to a `fields` list, when the instance has one. */
+  async function withSprint(fields) {
+    const sprint = await getSprintFieldId()
+    return sprint ? [...fields, sprint] : fields
+  }
+
+  /** Active sprint if there is one, otherwise the most recent one. */
+  function sprintOf(issue) {
+    if (!sprintFieldId) return null
+    const raw = issue?.fields?.[sprintFieldId]
+    const list = (Array.isArray(raw) ? raw : raw ? [raw] : []).filter(Boolean)
+    if (list.length === 0) return null
+    const chosen = list.find((entry) => entry.state === 'active') ?? list[list.length - 1]
+    const name = String(chosen?.name ?? '').trim()
+    if (!name) return null
+    return { name, state: String(chosen?.state ?? '') }
+  }
+
+  /**
+   * Latest change of assignee on this issue that put it on `accountId` and was
+   * made by someone else. Jira has no "assigned by" filter, so this is the only
+   * honest way to know a colleague handed work over.
+   */
+  async function getAssignmentChange(issueKey, accountId) {
+    const history = await fetchRecentTrail(issueKey, 'changelog')
+    for (let index = history.length - 1; index >= 0; index -= 1) {
+      const entry = history[index]
+      if (entry.author?.accountId === accountId) continue
+      for (const item of entry.items ?? []) {
+        if (item.field !== 'assignee') continue
+        if (item.to !== accountId) continue
+        return {
+          at: entry.created,
+          from: item.fromString ?? '',
+          by: {
+            accountId: entry.author?.accountId ?? '',
+            displayName: entry.author?.displayName ?? '',
+          },
+        }
+      }
+    }
+    return null
+  }
+
+  /**
+   * Issues assigned to the user that moved recently. Any assignment updates the
+   * issue, so `updated >= -Nd` is a sound prefilter for "assigned lately".
+   */
+  async function findRecentAssignments({ days = 2 } = {}) {
+    const sprint = await getSprintFieldId()
+    const jql = `assignee = currentUser() AND updated >= -${days}d ORDER BY updated DESC`
+    const fields = ['summary', 'status', 'issuetype', 'assignee', 'updated', ...(sprint ? [sprint] : [])]
+    const result = await search(jql, { maxResults: 50, fields })
+    if (!result.ok) return { issues: [], jql, failed: true, message: result.message }
+    return { issues: result.issues ?? [], jql, failed: false }
+  }
+
+  /**
    * Work assigned to the current user that is still open. This is the
    * "pendiente" set: what the user still owns, whether or not it moved today.
    */
   async function findAssignedIssues() {
     const jql = 'assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC'
-    const fields = ['summary', 'status', 'issuetype', 'updated', 'assignee']
+    const fields = await withSprint(['summary', 'status', 'issuetype', 'updated', 'assignee'])
     const result = await search(jql, { maxResults: 100, fields })
     if (!result.ok) {
       return { issues: [], jql, failed: true, message: result.message }
@@ -297,6 +371,9 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
     search,
     findTouchedIssues,
     findAssignedIssues,
+    findRecentAssignments,
+    getAssignmentChange,
+    sprintOf,
     getIssue,
     getIssueActivity,
     getIssueComments,

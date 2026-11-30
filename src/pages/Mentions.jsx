@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, AtSign, CheckCheck, RefreshCw } from 'lucide-react'
+import { STATUS_TONE, statusTone } from '../lib/activityView'
 import { useMentionsContext } from '../lib/MentionsProvider'
 
 function relativeTime(value) {
@@ -33,7 +34,11 @@ const MentionRow = memo(function MentionRow({ mention, unread, flash }) {
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-semibold text-slate-800">{mention.issueKey}</span>
-          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">{mention.status || '—'}</span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ${STATUS_TONE[statusTone(mention.status)]}`}
+          >
+            {mention.status || '—'}
+          </span>
           <span className="text-xs text-slate-400">
             {mention.author} · {relativeTime(mention.created)}
           </span>

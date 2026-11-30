@@ -5,8 +5,10 @@ import { createJiraClient } from './jira.js'
 import { createTempoClient } from './tempo.js'
 import { createLedger } from './ledger.js'
 import { createSettings, WEEKDAYS } from './settings.js'
+import { createTasks } from './tasks.js'
 import { buildDailyReport } from './report.js'
 import { buildMentions } from './mentions.js'
+import { buildAssignments } from './assignments.js'
 import { localDateString } from '../src/lib/dates.js'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -95,7 +97,7 @@ export function createApiHandler({ loadReportImpl = loadReport, services = null 
   const resolveServices = () => {
     if (services) return services
     const { jira, tempo } = readClients()
-    return { jira, tempo, ledger: createLedger(), settings: createSettings() }
+    return { jira, tempo, ledger: createLedger(), settings: createSettings(), tasks: createTasks() }
   }
 
   return async function handler(req, res) {
@@ -158,6 +160,32 @@ export function createApiHandler({ loadReportImpl = loadReport, services = null 
         return
       }
 
+      if (pathname === '/api/assignments' && method === 'GET') {
+        const days = Number(url.searchParams.get('days') ?? 2)
+        if (!Number.isInteger(days) || days < 1 || days > 30) {
+          sendJson(res, 400, { error: 'days debe ser un entero entre 1 y 30' })
+          return
+        }
+        const cacheKey = `assignments:${days}`
+        const cachedAssignments = reportCache.get(cacheKey)
+        if (cachedAssignments && Date.now() - cachedAssignments.at < MENTIONS_CACHE_MS) {
+          sendJson(res, 200, cachedAssignments.value)
+          return
+        }
+        const { jira } = resolveServices()
+        const me = await jira.getMyself()
+        const found = await buildAssignments({ jira, accountId: me.accountId, days })
+        const payload = {
+          ...found,
+          user: me.displayName ?? '',
+          siteUrl: jira.getSiteUrl?.() ?? '',
+          generatedAt: new Date().toISOString(),
+        }
+        reportCache.set(cacheKey, { at: Date.now(), value: payload })
+        sendJson(res, 200, payload)
+        return
+      }
+
       if (pathname === '/api/settings' && method === 'GET') {
         const { settings } = resolveServices()
         sendJson(res, 200, settings.read())
@@ -185,6 +213,62 @@ export function createApiHandler({ loadReportImpl = loadReport, services = null 
         const { settings } = resolveServices()
         const merged = { ...settings.read().hours, ...hours }
         sendJson(res, 200, settings.write(merged))
+        return
+      }
+
+      if (pathname === '/api/tasks' && method === 'GET') {
+        const { tasks } = resolveServices()
+        sendJson(res, 200, { tasks: tasks.list() })
+        return
+      }
+
+      if (pathname === '/api/tasks' && method === 'POST') {
+        const payload = await readJson(req)
+        const { tasks } = resolveServices()
+        try {
+          sendJson(res, 201, { task: tasks.add(payload?.text) })
+        } catch (error) {
+          sendJson(res, 400, { error: error.message })
+        }
+        return
+      }
+
+      if (pathname.startsWith('/api/tasks/')) {
+        const id = decodeURIComponent(pathname.slice('/api/tasks/'.length))
+        if (!id) {
+          sendJson(res, 400, { error: 'Falta el identificador del pendiente' })
+          return
+        }
+        const { tasks } = resolveServices()
+
+        if (method === 'PATCH' || method === 'PUT') {
+          const payload = await readJson(req)
+          const patch = {}
+          if (payload && Object.hasOwn(payload, 'done')) patch.done = payload.done === true
+          if (payload && Object.hasOwn(payload, 'text')) patch.text = payload.text
+          try {
+            const task = tasks.update(id, patch)
+            if (!task) {
+              sendJson(res, 404, { error: 'Ese pendiente no existe' })
+              return
+            }
+            sendJson(res, 200, { task })
+          } catch (error) {
+            sendJson(res, 400, { error: error.message })
+          }
+          return
+        }
+
+        if (method === 'DELETE') {
+          if (!tasks.remove(id)) {
+            sendJson(res, 404, { error: 'Ese pendiente no existe' })
+            return
+          }
+          sendJson(res, 200, { ok: true, id })
+          return
+        }
+
+        sendJson(res, 405, { error: 'Metodo no permitido' })
         return
       }
 
