@@ -1166,6 +1166,138 @@ await check('el informe trae la estimacion de Jira', async () => {
   }
 })
 
+await check('editar el analisis del padre marca al hijo AT como tocado', async () => {
+  const HU = {
+    id: '9009',
+    key: 'HU-1',
+    fields: {
+      summary: '(SMS) Desvio de sms ante una caida',
+      issuetype: { name: 'HU' },
+      status: { name: 'DOING', statusCategory: { key: 'indeterminate' } },
+      assignee: { accountId: 'acc-me', displayName: 'Noelia' },
+    },
+  }
+  const AT_CHILD = {
+    id: '1001',
+    key: 'FOR-1',
+    fields: {
+      summary: '(AT HU) (SMS) Desvio de sms',
+      issuetype: { name: 'Análisis' },
+      status: { name: 'TO DO', statusCategory: { key: 'new' } },
+      parent: { key: 'HU-1' },
+    },
+  }
+  const AF_CHILD = {
+    id: '2002',
+    key: 'FOR-2',
+    fields: {
+      summary: '(AF HU) (SMS) Desvio de sms',
+      issuetype: { name: 'Análisis' },
+      status: { name: 'TO DO', statusCategory: { key: 'new' } },
+      parent: { key: 'HU-1' },
+    },
+  }
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'GET /rest/api/3/field': {
+      status: 200,
+      body: [
+        { id: 'customfield_10020', name: 'Sprint', custom: true, schema: { type: 'array' } },
+        { id: 'customfield_10251', name: 'Análisis Técnico', custom: true, schema: { type: 'string' } },
+        { id: 'customfield_10250', name: 'Análisis Funcional', custom: true, schema: { type: 'string' } },
+      ],
+    },
+    'POST /rest/api/3/search/jql': (ctx) => {
+      const jql = ctx.body.jql
+      if (jql.includes('updatedBy')) return { status: 200, body: { issues: [HU] } }
+      if (jql.includes('statusCategory')) return { status: 200, body: { issues: [] } }
+      if (jql.includes('parent in (')) return { status: 200, body: { issues: [AT_CHILD, AF_CHILD] } }
+      return { status: 200, body: { issues: [] } }
+    },
+    'GET /rest/api/3/issue/HU-1/changelog': {
+      status: 200,
+      body: {
+        startAt: 0,
+        maxResults: 100,
+        total: 1,
+        values: [{
+          id: 'c1',
+          author: { accountId: 'acc-me', displayName: 'Noelia' },
+          created: `${DATE}T10:00:00.000+0100`,
+          items: [{ field: 'Análisis Técnico', fieldId: 'customfield_10251', fieldtype: 'custom', fromString: '', toString: 'texto' }],
+        }],
+      },
+    },
+    'GET /rest/api/3/issue/HU-1/comment': { status: 200, body: { startAt: 0, maxResults: 100, total: 0, comments: [] } },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const report = await buildDailyReport({ jira, date: DATE })
+
+    const at = report.rows.find((row) => row.key === 'FOR-1')
+    assert.ok(at, 'el hijo AT entra en el informe')
+    assert.equal(at.touched, true, 'cuenta como tocado')
+    assert.equal(at.touchedViaParent.label, 'AT')
+    assert.equal(at.touchedViaParent.parent, 'HU-1')
+    assert.equal(
+      at.activityParts[0].label,
+      'vía AT de HU-1',
+      'la fila explica por que aparece, en corto',
+    )
+    assert.equal(at.activityParts[0].detail, 'Análisis Técnico', 'el nombre completo va en el tooltip')
+
+    assert.equal(report.rows.some((row) => row.key === 'FOR-2'), false, 'el AF no se marca con el campo tecnico')
+    assert.equal(report.rows.some((row) => row.key === 'HU-1'), false, 'la HU sigue oculta como contenedor')
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('sin campo de analisis editado no se busca ningun hijo', async () => {
+  const HU = {
+    id: '9009',
+    key: 'HU-1',
+    fields: {
+      summary: 'Solo estado',
+      issuetype: { name: 'HU' },
+      status: { name: 'DOING', statusCategory: { key: 'indeterminate' } },
+    },
+  }
+  let parentQueries = 0
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': (ctx) => {
+      const jql = ctx.body.jql
+      if (jql.includes('parent in (')) parentQueries += 1
+      if (jql.includes('updatedBy')) return { status: 200, body: { issues: [HU] } }
+      return { status: 200, body: { issues: [] } }
+    },
+    'GET /rest/api/3/issue/HU-1/changelog': {
+      status: 200,
+      body: {
+        startAt: 0,
+        maxResults: 100,
+        total: 1,
+        values: [{
+          id: 'c1',
+          author: { accountId: 'acc-me' },
+          created: `${DATE}T10:00:00.000+0100`,
+          items: [{ field: 'status', fromString: 'TO DO', toString: 'DOING' }],
+        }],
+      },
+    },
+    'GET /rest/api/3/issue/HU-1/comment': { status: 200, body: { startAt: 0, maxResults: 100, total: 0, comments: [] } },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const report = await buildDailyReport({ jira, date: DATE })
+    assert.equal(parentQueries, 0, 'sin edicion de analisis no se consultan hijos')
+    assert.equal(report.rows.length, 0)
+  } finally {
+    await stub.close()
+  }
+})
+
 const failed = results.filter((result) => !result.ok)
 for (const result of results) {
   console.log(`${result.ok ? 'PASS' : 'FAIL'} ${result.name}${result.ok ? '' : ` => ${result.message}`}`)

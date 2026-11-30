@@ -60,7 +60,9 @@ Dos formas de consultar el mismo informe, ambas de **solo lectura** (no se escri
 
 El **punto de color** junto a la clave indica el origen: verde = registrada hoy, azul = trabajada sin tiempo imputado, gris = asignada sin actividad. Las columnas **HOY** y **TOTAL** muestran lo imputado ese día y el acumulado de la incidencia hasta esa fecha, leído de Tempo en una sola consulta con todos los ids. **ESTIMADO** es la estimación original de Jira (`timeoriginalestimate`); el tooltip añade lo que queda si difiere.
 
-Junto a ella, **Qué hiciste** desglosa la actividad real: transiciones de estado, comentarios, worklogs y ediciones de campos. Se calcula leyendo el changelog y los comentarios de cada incidencia tocada y filtrando por tu `accountId` y el día. Cuando solo aparece `edición de campos`, sabes que no hubo trabajo real: un cambio de etiqueta o de título cuenta igual para Jira, pero no para ti.
+Junto a ella, **Qué hiciste** desglosa la actividad real: transiciones de estado, comentarios, worklogs y ediciones de campos.
+
+**Análisis del padre:** editar *Análisis Técnico* o *Análisis Funcional* en la HU no toca al hijo, así que el AT o AF nunca aparecería como tocado. Bita enlaza los dos: si el padre cambió uno de esos campos ese día, el hijo cuyo título empieza por `(AT ` o `(AF ` cuenta como tocado y la columna lo explica (`vía AT de FOR-3495`, con el nombre completo en el tooltip). Sin prefijo reconocible no se marca nada: Jira no tiene un campo que distinga AT de AF, solo la convención del título. Se calcula leyendo el changelog y los comentarios de cada incidencia tocada y filtrando por tu `accountId` y el día. Cuando solo aparece `edición de campos`, sabes que no hubo trabajo real: un cambio de etiqueta o de título cuenta igual para Jira, pero no para ti.
 
 La celda se recorta por ancho; el **tooltip** añade el recorrido de estados: `1 transición DOING→BLOCKED · edición de campos`. Con varias transiciones, todas en orden: `2 transiciones TO DO→DOING, DOING→DONE`.
 

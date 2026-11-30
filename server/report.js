@@ -190,6 +190,50 @@ function toRow(issue, containers) {
 }
 
 /**
+ * Una edicion del Analisis Tecnico o Funcional en la HU no marca a sus hijos,
+ * asi que Jira nunca los da por tocados. Se enlazan aqui: si el padre cambio
+ * uno de esos campos hoy, el hijo cuyo titulo empieza por el prefijo del campo
+ * pasa a contar como tocado. Sin prefijo reconocible no se marca nada.
+ */
+const ANALYSIS_LINKS = [
+  { field: 'Análisis Técnico', short: 'AT', prefix: '(AT ' },
+  { field: 'Análisis Funcional', short: 'AF', prefix: '(AF ' },
+]
+
+async function linkParentAnalyses({ jira, rows, upsert }) {
+  const wanted = new Map()
+  for (const link of ANALYSIS_LINKS) {
+    const fieldId = await jira.getFieldIdByName(link.field)
+    if (!fieldId) continue
+    for (const row of rows.values()) {
+      if (!row.isContainer || !row.touched) continue
+      if (!(row.activity?.editedFieldIds ?? []).includes(fieldId)) continue
+      if (!wanted.has(row.key)) wanted.set(row.key, [])
+      wanted.get(row.key).push(link)
+    }
+  }
+  if (wanted.size === 0) return
+
+  const children = await jira.findChildrenOfParents([...wanted.keys()])
+  for (const child of children) {
+    const parentKey = child.fields?.parent?.key
+    const links = wanted.get(parentKey)
+    if (!links) continue
+    const summary = String(child.fields?.summary ?? '').trim().toUpperCase()
+    const match = links.find((link) => summary.startsWith(link.prefix))
+    if (!match) continue
+
+    const row = upsert(child)
+    row.touched = true
+    row.touchedViaParent = { parent: parentKey, label: match.short, field: match.field }
+    const part = { key: 'parent', label: `vía ${match.short} de ${parentKey}`, detail: match.field }
+    row.activityParts = [part, ...(row.activityParts ?? [])]
+    if (!row.activityLabel) row.activityLabel = part.label
+    row.meaningful = true
+  }
+}
+
+/**
  * Read-only daily report. It merges three Jira/Tempo facts into one row per
  * issue:
  *  - touched: the user created, edited or commented on it that day
@@ -287,6 +331,30 @@ export async function buildDailyReport({
     if (!issue) rows.set(id, row)
   }
 
+  // La actividad se lee de TODO lo tocado, contenedores incluidos: una edicion
+  // del Analisis Tecnico/Funcional de la HU tiene que llegar a su hijo AT/AF.
+  const touchedAny = [...rows.values()].filter((row) => row.touched)
+  await mapLimit(touchedAny, ACTIVITY_CONCURRENCY, async (row) => {
+    try {
+      const activity = await jira.getIssueActivity(row.key, { accountId: me.accountId, date })
+      const issue = sourceIssues.get(row.id)
+      activity.created = issue?.fields?.creator?.accountId === me.accountId
+        && String(issue?.fields?.created ?? '').slice(0, 10) === date
+      row.activity = activity
+      row.activityParts = describeActivityParts(activity)
+      row.activityLabel = describeActivity(activity)
+      row.meaningful = isMeaningful(activity)
+    } catch {
+      row.activity = null
+      row.activityLabel = ''
+      row.meaningful = false
+    }
+  })
+
+  // Puente padre -> hijo: Jira no toca al hijo cuando cambias un campo del
+  // padre, asi que se enlaza aqui y el hijo pasa a contar como tocado.
+  await linkParentAnalyses({ jira, rows, upsert })
+
   const allRows = [...rows.values()]
   const visible = allRows.filter((row) => !row.isContainer || row.logged)
 
@@ -318,26 +386,6 @@ export async function buildDailyReport({
   for (const row of visible) {
     row.totalSeconds = historical.get(row.id) ?? 0
   }
-
-  // Only the issues updatedBy already selected get the expensive detail: the
-  // changelog and comment trail of each issue, classified by author and day.
-  const touchedRows = visible.filter((row) => row.touched)
-  await mapLimit(touchedRows, ACTIVITY_CONCURRENCY, async (row) => {
-    try {
-      const activity = await jira.getIssueActivity(row.key, { accountId: me.accountId, date })
-      const issue = sourceIssues.get(row.id)
-      activity.created = issue?.fields?.creator?.accountId === me.accountId
-        && String(issue?.fields?.created ?? '').slice(0, 10) === date
-      row.activity = activity
-      row.activityParts = describeActivityParts(activity)
-      row.activityLabel = describeActivity(activity)
-      row.meaningful = isMeaningful(activity)
-    } catch {
-      row.activity = null
-      row.activityLabel = ''
-      row.meaningful = false
-    }
-  })
 
   // Tiempo sugerido: huecos entre las acciones del usuario en esa incidencia,
   // cada uno recortado a SUGGESTION_MAX_GAP_MINUTES. Sale solo de lo que paso

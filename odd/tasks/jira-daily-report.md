@@ -21,6 +21,7 @@ Test runner: `npm run check:report` (node + assert, no dependencies).
 - **S13** — "añade otra pantalla donde aparezcan las tareas donde me mencionen, que esté escuchando y cuando entre alguna mencion nueva salte un aviso en la pantalla". Pantalla `/menciones`, sondeo cada 60 s desde el layout y aviso emergente; el filtro real es el nodo `mention` del ADF, no el texto del comentario.
 - **S14** — "debajo del icono de imputar tiempo, añade un tiempo sugerido segun las acciones que haya realizado en la tarea, tiempo entre cambios de transcion", corregido después con: "no me puedo basar en otras tareas, no tienen nada que ver. Quiero hacer una lectura mas real de los cmbios de estado por ejemplo". Regla: suma de los huecos entre los cambios propios del día en esa incidencia, cada hueco recortado a 45 min. Solo se lee la propia incidencia: nada de históricos ni de otras tareas. Si la incidencia es suya, sigue en `DOING` y el informe es de hoy, el último cambio queda abierto y se cuenta hasta ahora (recortado a la jornada del día). Sin cambios hoy no hay sugerencia. Es una pista de lectura, nunca un valor que se impute solo.
 - **S15** — "Me gusta la 4" (de una lista de ideas de productividad): lista local de pendientes que no son tickets, con casillas, fuera de Jira y de Tempo. Crear, marcar hecho, devolver a pendiente y borrar. Persistencia en `data/tasks.json`.
+- **S17** — "analiza si existe alguna manera de vincular una edicion de la pestaña de Analisis Tecnico o Analisis Funcional de la tarea padre para que aparezca como tocada la tarea hija AF o AT". Si un contenedor tocado editó `Análisis Técnico` o `Análisis Funcional`, el hijo cuyo título empieza por `(AT ` o `(AF ` pasa a contar como tocado. Sin prefijo reconocible no se marca nada.
 - **S16** — "me gustaria añadir en algun lugar que la app me notifique cuando un compañero me ha asignado una tarea" + "en asignadas, clasifica por sprint... lo digo por tener prioridades". Campana y toast para asignaciones de las últimas 48 h (prefiltro `updated >= -2d` y verificación en el changelog), etiqueta `nueva` en la fila, y la pestaña Asignadas agrupada por sprint con el activo primero.
 
 ## Tasks
@@ -50,6 +51,7 @@ Test runner: `npm run check:report` (node + assert, no dependencies).
 | T21 | S14 | inline | done | `events` con hora en `getIssueActivity`, `server/suggestions.js` (`suggestFromActivity`), `suggestedSeconds` por fila y `~tiempo` con tooltip de línea temporal bajo la columna HOY |
 | T22 | S15 | inline | done | `server/tasks.js`, rutas `/api/tasks`, pantalla `/pendientes` y `data/tasks.json` |
 | T23 | S16 | inline | done | `server/assignments.js`, `/api/assignments`, campana y toast en `AppLayout`, `nueva` y subtablas por sprint en Mi actividad |
+| T24 | S17 | inline | done | `editedFieldIds` en `getIssueActivity`, `findChildrenOfParents` y `linkParentAnalyses` en el informe |
 
 ## Log
 
@@ -210,3 +212,11 @@ Detalle observado al medir: había sugerencias de **menos de un minuto** que se 
 **L69 (usuario, literal)** — "pon la columna estimado destrás del total"
 
 **L70** — Orden final de columnas: Incidencia · Título · Estado · Hoy · Total · Estimado · Qué hiciste. Anchos 11/35/8/11/8/7/20. La estimación queda al final porque se compara con lo imputado, no al revés: primero ves cuánto llevas, luego cuánto estaba previsto. `41/41` y build correcto.
+
+**L71 — análisis previo**: los campos son `customfield_10251` (Análisis Técnico) y `customfield_10250` (Análisis Funcional), de tipo string, y el changelog los registra. El vínculo padre→hijo es sólido (`parent = HU`). Lo que **no** existe es un campo que distinga AT de AF: comparé FOR-3496 (AF) contra FOR-3497 (AT) campo a campo y ambos son `issuetype = Análisis`; solo los separa el prefijo del título. Se acepta esa convención con fallo seguro (sin prefijo no se marca).
+
+**L72** — Implementación: los contenedores tocados ya no se descartan antes de leer su changelog (antes la HU ni se consultaba). `getIssueActivity` gana `editedFieldIds` porque Jira devuelve el **nombre** en `items[].field` y el id en `items[].fieldId`; mi primera versión comparaba por nombre y por eso marcaba 0 filas. Con el id, real del 30/11: 2 filas enlazadas (`FOR-3496` AF y `FOR-3497` AT, ambas de `FOR-3495`) y 1 el 27/11. Coste: una consulta `parent in (...)` agrupada y cero llamadas por hijo. 3,0-3,1 s el informe. `43/43` y build correcto.
+
+**L73 (usuario, literal)** — "cambia vía Análisis Tecnico por vía AT  y vía Análisis Fúncional por AF"
+
+**L74** — La etiqueta de la fila pasa a `vía AT de FOR-3495` y `vía AF de FOR-3495`. El nombre completo (`Análisis Técnico` / `Análisis Funcional`) se queda en el `detail`, que es el tooltip de la celda, para no perder la pista de qué campo fue. `43/43` y build correcto.

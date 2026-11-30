@@ -5,6 +5,9 @@ const MAX_ERROR_BODY_CHARS = 300
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/** Campos que el informe necesita de una incidencia. */
+const ISSUE_FIELDS = ['summary', 'status', 'issuetype', 'updated', 'assignee', 'parent', 'timeoriginalestimate', 'timeestimate']
+
 export function normalizeBaseUrl(value) {
   const raw = String(value ?? '').trim()
   if (!raw) throw new Error('Falta JIRA_BASE_URL en .env')
@@ -165,19 +168,37 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
   }
 
   /**
-   * The sprint lives in a custom field whose id changes per instance
-   * (customfield_10020 here). It is resolved once and cached for the process.
+   * Custom field ids change per instance (customfield_10020 for the sprint
+   * here), so they are looked up by name. One /field request per process.
    */
+  let fieldsPromise = null
+  async function listFields() {
+    if (!fieldsPromise) {
+      fieldsPromise = request('/field').then((result) => (
+        result.status === 200 && Array.isArray(result.data) ? result.data : []
+      ))
+    }
+    return fieldsPromise
+  }
+
+  const fieldIdCache = new Map()
+  async function getFieldIdByName(name) {
+    if (fieldIdCache.has(name)) return fieldIdCache.get(name)
+    const fields = await listFields()
+    const wanted = String(name ?? '').trim().toLowerCase()
+    const found = fields.find((field) => String(field.name ?? '').trim().toLowerCase() === wanted)
+    const id = found?.id ?? null
+    fieldIdCache.set(name, id)
+    return id
+  }
+
   let sprintFieldId
   async function getSprintFieldId() {
     if (sprintFieldId !== undefined) return sprintFieldId
-    sprintFieldId = null
-    const result = await request('/field')
-    if (result.status === 200 && Array.isArray(result.data)) {
-      const found = result.data.find((field) => field.name === 'Sprint' && field.schema?.type === 'array')
-        ?? result.data.find((field) => field.name === 'Sprint')
-      if (found?.id) sprintFieldId = found.id
-    }
+    const fields = await listFields()
+    const found = fields.find((field) => field.name === 'Sprint' && field.schema?.type === 'array')
+      ?? fields.find((field) => field.name === 'Sprint')
+    sprintFieldId = found?.id ?? null
     return sprintFieldId
   }
 
@@ -197,6 +218,24 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
     const name = String(chosen?.name ?? '').trim()
     if (!name) return null
     return { name, state: String(chosen?.state ?? '') }
+  }
+
+  /**
+   * Children of several parents in one JQL call: `parent in (A, B, ...)`.
+   * Used to find the AT/AF issues under a parent whose analysis tab changed.
+   */
+  async function findChildrenOfParents(parentKeys, { chunkSize = 40 } = {}) {
+    const keys = [...new Set((parentKeys ?? []).map((key) => String(key).trim()).filter(Boolean))]
+    if (keys.length === 0) return []
+    const fields = await withSprint([...ISSUE_FIELDS])
+    const size = Math.max(1, chunkSize)
+    const children = []
+    for (let index = 0; index < keys.length; index += size) {
+      const slice = keys.slice(index, index + size)
+      const result = await search(`parent in (${slice.join(', ')})`, { fields, maxResults: 100 })
+      if (result.ok) children.push(...(result.issues ?? []))
+    }
+    return children
   }
 
   /**
@@ -295,6 +334,9 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
       worklogs: 0,
       fieldEdits: 0,
       editedFields: [],
+      // Jira devuelve el nombre en `field` y el id en `fieldId`: para casar
+      // campos personalizados hace falta el id (customfield_XXXXX).
+      editedFieldIds: [],
       // Linea temporal de lo que hizo el usuario ese dia, con hora. Se usa para
       // el tiempo sugerido: los contadores de arriba no dicen cuando paso nada.
       events: [],
@@ -321,6 +363,10 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
           activity.fieldEdits += 1
           if (item.field && !activity.editedFields.includes(item.field)) {
             activity.editedFields.push(item.field)
+          }
+          const fieldId = item.fieldId ?? item.field
+          if (fieldId && !activity.editedFieldIds.includes(fieldId)) {
+            activity.editedFieldIds.push(fieldId)
           }
           activity.events.push({ at: entry.created, type: 'field', field: item.field ?? '' })
         }
@@ -372,7 +418,9 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
     findTouchedIssues,
     findAssignedIssues,
     findRecentAssignments,
+    findChildrenOfParents,
     getAssignmentChange,
+    getFieldIdByName,
     sprintOf,
     getIssue,
     getIssueActivity,
