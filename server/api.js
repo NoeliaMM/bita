@@ -1,0 +1,365 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createJiraClient } from './jira.js'
+import { createTempoClient } from './tempo.js'
+import { createLedger } from './ledger.js'
+import { createSettings, WEEKDAYS } from './settings.js'
+import { buildDailyReport } from './report.js'
+import { buildMentions } from './mentions.js'
+import { localDateString } from '../src/lib/dates.js'
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+const TIME_PATTERN = /^([01]?\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/
+const MAX_BODY_BYTES = 64 * 1024
+const MAX_WORKLOG_SECONDS = 24 * 60 * 60
+
+export function loadEnv(root = ROOT) {
+  const file = resolve(root, '.env')
+  if (!existsSync(file)) return
+  for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const separator = trimmed.indexOf('=')
+    if (separator < 1) continue
+    const key = trimmed.slice(0, separator).trim()
+    let value = trimmed.slice(separator + 1).trim()
+    if (value.length > 1 && /^(['"]).*\1$/.test(value)) value = value.slice(1, -1)
+    if (!(key in process.env)) process.env[key] = value
+  }
+}
+
+function readClients() {
+  const jira = createJiraClient({
+    baseUrl: process.env.JIRA_BASE_URL,
+    email: process.env.JIRA_EMAIL,
+    token: process.env.JIRA_API_TOKEN,
+  })
+  const tempo = process.env.TEMPO_API_TOKEN
+    ? createTempoClient({
+        token: process.env.TEMPO_API_TOKEN,
+        baseUrl: process.env.TEMPO_BASE_URL || undefined,
+      })
+    : null
+  return { jira, tempo }
+}
+
+async function loadReport(date) {
+  const { jira, tempo } = readClients()
+  const settings = createSettings().read()
+  return buildDailyReport({ jira, tempo, date, hours: settings.hours })
+}
+
+function sendJson(res, status, payload) {
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  })
+  res.end(JSON.stringify(payload))
+}
+
+async function readJson(req) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > MAX_BODY_BYTES) throw new Error('El cuerpo de la peticion es demasiado grande')
+    chunks.push(chunk)
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim()
+  if (!raw) return {}
+  try {
+    return JSON.parse(raw)
+  } catch {
+    throw new Error('El cuerpo no es JSON valido')
+  }
+}
+
+const sumSeconds = (worklogs) => worklogs.reduce((total, entry) => total + Number(entry.timeSpentSeconds || 0), 0)
+
+/**
+ * Local API for the report page and for logging time into Tempo.
+ * Credentials live only in this process; the browser gets finished payloads.
+ */
+export function createApiHandler({ loadReportImpl = loadReport, services = null } = {}) {
+  loadEnv()
+
+  // The report now costs two extra requests per touched issue (changelog and
+  // comments), so a short cache keeps navigation fast. `refresh=1` bypasses it
+  // and every write invalidates it.
+  const reportCache = new Map()
+  const REPORT_CACHE_MS = 60_000
+  const MENTIONS_CACHE_MS = 15_000
+
+  const resolveServices = () => {
+    if (services) return services
+    const { jira, tempo } = readClients()
+    return { jira, tempo, ledger: createLedger(), settings: createSettings() }
+  }
+
+  return async function handler(req, res) {
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    const { pathname } = url
+    const method = req.method ?? 'GET'
+
+    try {
+      if (pathname === '/api/health') {
+        sendJson(res, 200, { ok: true })
+        return
+      }
+
+      if (pathname === '/api/report') {
+        if (method !== 'GET') {
+          sendJson(res, 405, { error: 'Metodo no permitido' })
+          return
+        }
+        const date = url.searchParams.get('date') || localDateString()
+        if (!DATE_PATTERN.test(date)) {
+          sendJson(res, 400, { error: 'date debe tener formato YYYY-MM-DD' })
+          return
+        }
+        const refresh = url.searchParams.get('refresh') === '1'
+        const cached = reportCache.get(date)
+        if (!refresh && cached && Date.now() - cached.at < REPORT_CACHE_MS) {
+          sendJson(res, 200, cached.value)
+          return
+        }
+        const value = await loadReportImpl(date)
+        reportCache.set(date, { at: Date.now(), value })
+        sendJson(res, 200, value)
+        return
+      }
+
+      if (pathname === '/api/mentions' && method === 'GET') {
+        const days = Number(url.searchParams.get('days') ?? 14)
+        if (!Number.isInteger(days) || days < 1 || days > 90) {
+          sendJson(res, 400, { error: 'days debe ser un entero entre 1 y 90' })
+          return
+        }
+        const refresh = url.searchParams.get('refresh') === '1'
+        const cacheKey = `mentions:${days}`
+        const cachedMentions = reportCache.get(cacheKey)
+        if (!refresh && cachedMentions && Date.now() - cachedMentions.at < MENTIONS_CACHE_MS) {
+          sendJson(res, 200, cachedMentions.value)
+          return
+        }
+        const { jira } = resolveServices()
+        const me = await jira.getMyself()
+        const found = await buildMentions({ jira, accountId: me.accountId, days })
+        const payload = {
+          ...found,
+          user: me.displayName ?? '',
+          siteUrl: jira.getSiteUrl?.() ?? '',
+          generatedAt: new Date().toISOString(),
+        }
+        reportCache.set(cacheKey, { at: Date.now(), value: payload })
+        sendJson(res, 200, payload)
+        return
+      }
+
+      if (pathname === '/api/settings' && method === 'GET') {
+        const { settings } = resolveServices()
+        sendJson(res, 200, settings.read())
+        return
+      }
+
+      if (pathname === '/api/settings' && method === 'PUT') {
+        const payload = await readJson(req)
+        const hours = payload?.hours
+        if (!hours || typeof hours !== 'object' || Array.isArray(hours)) {
+          sendJson(res, 400, { error: 'El cuerpo debe ser { hours: { mon: 8, ... } }' })
+          return
+        }
+        for (const [day, value] of Object.entries(hours)) {
+          if (!WEEKDAYS.includes(day)) {
+            sendJson(res, 400, { error: `Dia no valido: ${day}` })
+            return
+          }
+          const numeric = Number(value)
+          if (!Number.isFinite(numeric) || numeric < 0 || numeric > 24) {
+            sendJson(res, 400, { error: `Horas fuera de rango para ${day}: 0-24` })
+            return
+          }
+        }
+        const { settings } = resolveServices()
+        const merged = { ...settings.read().hours, ...hours }
+        sendJson(res, 200, settings.write(merged))
+        return
+      }
+
+      if (pathname === '/api/worklogs' && method === 'GET') {
+        const issueId = Number(url.searchParams.get('issueId'))
+        const date = url.searchParams.get('date') || localDateString()
+        if (!Number.isInteger(issueId) || issueId <= 0) {
+          sendJson(res, 400, { error: 'issueId debe ser un entero positivo' })
+          return
+        }
+        if (!DATE_PATTERN.test(date)) {
+          sendJson(res, 400, { error: 'date debe tener formato YYYY-MM-DD' })
+          return
+        }
+        const { jira, tempo, ledger } = resolveServices()
+        if (!tempo) {
+          sendJson(res, 503, { error: 'Falta TEMPO_API_TOKEN en .env' })
+          return
+        }
+        const me = await jira.getMyself()
+        const worklogs = await tempo.getWorklogs({ from: date, to: date, accountId: me.accountId, issueId })
+        sendJson(res, 200, {
+          date,
+          issueId,
+          totalSeconds: sumSeconds(worklogs),
+          worklogs: worklogs.map((entry) => ({
+            id: entry.tempoWorklogId,
+            seconds: entry.timeSpentSeconds,
+            description: entry.description ?? '',
+            startTime: entry.startTime ?? '',
+            ours: ledger.has(entry.tempoWorklogId),
+          })),
+        })
+        return
+      }
+
+      if (pathname === '/api/worklogs' && method === 'POST') {
+        const payload = await readJson(req)
+        const issueId = Number(payload.issueId)
+        const seconds = Number(payload.seconds)
+        const date = String(payload.date ?? '')
+        const description = typeof payload.description === 'string' ? payload.description.slice(0, 500) : ''
+        const startTime = payload.startTime ? String(payload.startTime) : undefined
+
+        if (!Number.isInteger(issueId) || issueId <= 0) {
+          sendJson(res, 400, { error: 'issueId debe ser un entero positivo' })
+          return
+        }
+        if (!Number.isInteger(seconds) || seconds <= 0 || seconds > MAX_WORKLOG_SECONDS) {
+          sendJson(res, 400, { error: 'seconds debe ser un entero entre 1 y 86400' })
+          return
+        }
+        if (!DATE_PATTERN.test(date)) {
+          sendJson(res, 400, { error: 'date debe tener formato YYYY-MM-DD' })
+          return
+        }
+        if (startTime && !TIME_PATTERN.test(startTime)) {
+          sendJson(res, 400, { error: 'startTime debe ser HH:mm o HH:mm:ss' })
+          return
+        }
+
+        const { jira, tempo, ledger } = resolveServices()
+        if (!tempo) {
+          sendJson(res, 503, { error: 'Falta TEMPO_API_TOKEN en .env' })
+          return
+        }
+
+        const me = await jira.getMyself()
+        const existing = await tempo.getWorklogs({ from: date, to: date, accountId: me.accountId, issueId })
+        if (existing.length > 0 && payload.confirm !== true) {
+          sendJson(res, 409, {
+            error: 'Esa incidencia ya tiene tiempo registrado ese dia',
+            existingSeconds: sumSeconds(existing),
+            requiresConfirm: true,
+          })
+          return
+        }
+
+        const created = await tempo.createWorklog({
+          issueId,
+          authorAccountId: me.accountId,
+          startDate: date,
+          timeSpentSeconds: seconds,
+          description,
+          startTime,
+        })
+        const id = created?.tempoWorklogId ?? created?.id ?? null
+        if (id === null) {
+          sendJson(res, 502, { error: 'Tempo no devolvio el identificador del worklog creado' })
+          return
+        }
+        ledger.add({ id, issueId, date, seconds, description, createdAt: new Date().toISOString() })
+        reportCache.clear()
+        sendJson(res, 201, { worklog: { id, issueId, date, seconds, description } })
+        return
+      }
+
+      if (pathname.startsWith('/api/worklogs/') && method === 'PUT') {
+        const id = decodeURIComponent(pathname.slice('/api/worklogs/'.length))
+        if (!id) {
+          sendJson(res, 400, { error: 'Falta el identificador del worklog' })
+          return
+        }
+        const payload = await readJson(req)
+        const seconds = Number(payload.seconds)
+        if (!Number.isInteger(seconds) || seconds <= 0 || seconds > MAX_WORKLOG_SECONDS) {
+          sendJson(res, 400, { error: 'seconds debe ser un entero entre 1 y 86400' })
+          return
+        }
+
+        const { jira, tempo, ledger } = resolveServices()
+        if (!tempo) {
+          sendJson(res, 503, { error: 'Falta TEMPO_API_TOKEN en .env' })
+          return
+        }
+
+        const me = await jira.getMyself()
+        // Se lee el worklog actual para no perder hora de inicio, atributos ni
+        // facturación al reescribirlo.
+        const current = await tempo.getWorklog(id)
+        const description = typeof payload.description === 'string'
+          ? payload.description.slice(0, 500)
+          : (current?.description ?? '')
+
+        const body = {
+          authorAccountId: me.accountId,
+          startDate: current?.startDate,
+          timeSpentSeconds: seconds,
+          description,
+        }
+        if (current?.startTime) body.startTime = current.startTime
+        if (current?.billableSeconds !== undefined && current?.billableSeconds !== null) {
+          body.billableSeconds = current.billableSeconds
+        }
+        if (Array.isArray(current?.attributes) && current.attributes.length > 0) {
+          body.attributes = current.attributes
+        }
+
+        await tempo.updateWorklog(id, body)
+        ledger.update(id, { seconds, description })
+        reportCache.clear()
+        sendJson(res, 200, { worklog: { id, seconds, description } })
+        return
+      }
+
+      if (pathname.startsWith('/api/worklogs/') && method === 'DELETE') {
+        const id = decodeURIComponent(pathname.slice('/api/worklogs/'.length))
+        if (!id) {
+          sendJson(res, 400, { error: 'Falta el identificador del worklog' })
+          return
+        }
+        const { tempo, ledger } = resolveServices()
+        if (!tempo) {
+          sendJson(res, 503, { error: 'Falta TEMPO_API_TOKEN en .env' })
+          return
+        }
+        if (!ledger.has(id)) {
+          sendJson(res, 403, { error: 'Solo se pueden borrar worklogs creados desde Bita' })
+          return
+        }
+        await tempo.deleteWorklog(id)
+        ledger.remove(id)
+        reportCache.clear()
+        sendJson(res, 200, { ok: true, id })
+        return
+      }
+
+      if (pathname.startsWith('/api/')) {
+        sendJson(res, 404, { error: 'Ruta no encontrada' })
+        return
+      }
+
+      sendJson(res, 404, { error: 'Ruta no encontrada' })
+    } catch (error) {
+      sendJson(res, 502, { error: error?.message || String(error) })
+    }
+  }
+}

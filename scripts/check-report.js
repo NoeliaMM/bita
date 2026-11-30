@@ -1,0 +1,787 @@
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createJiraClient } from '../server/jira.js'
+import { createTempoClient } from '../server/tempo.js'
+import { createLedger } from '../server/ledger.js'
+import { createApiHandler } from '../server/api.js'
+import { createSettings, DEFAULT_HOURS, targetSecondsFor } from '../server/settings.js'
+import { buildDailyReport, formatDuration, sumSeconds } from '../server/report.js'
+
+const results = []
+
+async function check(name, run) {
+  try {
+    await run()
+    results.push({ ok: true, name })
+  } catch (error) {
+    results.push({ ok: false, name, message: error.message })
+  }
+}
+
+function startStub(routes) {
+  const requests = []
+  const server = http.createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const raw = Buffer.concat(chunks).toString('utf8')
+    let body = null
+    if (raw) {
+      try {
+        body = JSON.parse(raw)
+      } catch {
+        body = null
+      }
+    }
+    const url = new URL(req.url, 'http://127.0.0.1')
+    requests.push({ method: req.method, path: url.pathname, query: url.searchParams, headers: req.headers, body })
+    const route = routes[`${req.method} ${url.pathname}`]
+    if (!route) {
+      res.writeHead(404, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ errorMessages: ['not found'] }))
+      return
+    }
+    const out = typeof route === 'function' ? await route({ body, url, requests }) : route
+    res.writeHead(out.status, { 'content-type': 'application/json', ...(out.headers ?? {}) })
+    res.end(out.body === undefined ? '' : JSON.stringify(out.body))
+  })
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve({
+        baseUrl: `http://127.0.0.1:${server.address().port}`,
+        requests,
+        close: () => new Promise((done) => server.close(done)),
+      })
+    })
+  })
+}
+
+const ME = { accountId: 'acc-me', displayName: 'Noelia' }
+const DATE = '2026-11-27'
+const ISSUE = {
+  id: '1001',
+  key: 'FOR-1',
+  fields: {
+    summary: 'Uno',
+    status: { name: 'In Progress' },
+    assignee: { accountId: 'acc-me', displayName: 'Noelia' },
+  },
+}
+
+await check('Basic auth cuando hay email', async () => {
+  const stub = await startStub({ 'GET /rest/api/3/myself': { status: 200, body: ME } })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: 'yo@example.com', token: 'secreto' })
+    await jira.getMyself()
+    const expected = `Basic ${Buffer.from('yo@example.com:secreto').toString('base64')}`
+    assert.equal(stub.requests[0].headers.authorization, expected)
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('Bearer auth cuando no hay email (PAT)', async () => {
+  const stub = await startStub({ 'GET /rest/api/3/myself': { status: 200, body: ME } })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 'pat-123' })
+    await jira.getMyself()
+    assert.equal(stub.requests[0].headers.authorization, 'Bearer pat-123')
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('detecta v2 cuando v3 responde 404', async () => {
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 404, body: { errorMessages: ['nf'] } },
+    'GET /rest/api/2/myself': { status: 200, body: ME },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const myself = await jira.getMyself()
+    assert.equal(myself.accountId, 'acc-me')
+    assert.deepEqual(stub.requests.map((r) => r.path), ['/rest/api/3/myself', '/rest/api/2/myself'])
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('reintenta tras 429 respetando Retry-After', async () => {
+  let calls = 0
+  const stub = await startStub({
+    'GET /rest/api/3/myself': () => {
+      calls += 1
+      return calls === 1
+        ? { status: 429, headers: { 'retry-after': '0' }, body: {} }
+        : { status: 200, body: ME }
+    },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    assert.equal((await jira.getMyself()).accountId, 'acc-me')
+    assert.equal(calls, 2)
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('updatedBy recibe el accountId literal, no currentUser()', async () => {
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': { status: 200, body: { issues: [ISSUE] } },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const me = await jira.getMyself()
+    const found = await jira.findTouchedIssues(DATE, me.accountId)
+    assert.equal(found.precise, true)
+    assert.match(found.jql, /updatedBy\("acc-me", "2026\/11\/27"\)/)
+    assert.doesNotMatch(found.jql, /currentUser/)
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('cae a assignee + updated cuando updatedBy da 400', async () => {
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': (ctx) => {
+      if (ctx.body.jql.includes('updatedBy')) {
+        return { status: 400, body: { errorMessages: ['Field does not exist'] } }
+      }
+      return { status: 200, body: { issues: [ISSUE] } }
+    },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const me = await jira.getMyself()
+    const found = await jira.findTouchedIssues(DATE, me.accountId)
+    assert.equal(found.precise, false)
+    assert.match(found.jql, /assignee = currentUser\(\)/)
+    assert.equal(found.issues[0].key, 'FOR-1')
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('agrega el tiempo de Tempo por incidencia, incluidas las no tocadas', async () => {
+  const ASSIGNED = {
+    id: '2002',
+    key: 'FOR-2',
+    fields: { summary: 'Asignada', status: { name: 'In Progress', statusCategory: { key: 'in-progress' } } },
+  }
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': (ctx) => {
+      const jql = ctx.body.jql
+      if (jql.includes('updatedBy')) return { status: 200, body: { issues: [ISSUE] } }
+      if (jql.includes('statusCategory')) return { status: 200, body: { issues: [ASSIGNED] } }
+      return { status: 200, body: { issues: [] } }
+    },
+    'GET /worklogs': {
+      status: 200,
+      body: {
+        metadata: { count: 3 },
+        results: [
+          { issue: { id: 1001 }, author: { accountId: 'acc-me' }, timeSpentSeconds: 3600, startDate: DATE },
+          { issue: { id: 9999 }, author: { accountId: 'acc-me' }, timeSpentSeconds: 1800, startDate: DATE },
+          { issue: { id: 1001 }, author: { accountId: 'acc-other' }, timeSpentSeconds: 7200, startDate: DATE },
+        ],
+      },
+    },
+    'GET /rest/api/3/issue/9999': {
+      status: 200,
+      body: { id: '9999', key: 'FOR-9', fields: { summary: 'Solo registrada', status: { name: 'Done', statusCategory: { key: 'done' } } } },
+    },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const tempo = createTempoClient({ token: 'tempo-token', baseUrl: stub.baseUrl })
+    const report = await buildDailyReport({ jira, tempo, date: DATE })
+
+    assert.equal(report.timeSource, 'tempo')
+    assert.equal(report.siteUrl, stub.baseUrl)
+    assert.equal(report.rows.length, 3)
+
+    const touched = report.rows.find((row) => row.key === 'FOR-1')
+    assert.equal(touched.mySeconds, 3600)
+    assert.equal(touched.touched, true)
+    assert.equal(touched.logged, true)
+    assert.equal(touched.totalSeconds, 3600, 'acumulado hasta la fecha')
+
+    const logged = report.rows.find((row) => row.key === 'FOR-9')
+    assert.equal(logged.mySeconds, 1800)
+    assert.equal(logged.touched, false)
+    assert.equal(logged.logged, true)
+
+    const assigned = report.rows.find((row) => row.key === 'FOR-2')
+    assert.equal(assigned.assigned, true)
+    assert.equal(assigned.mySeconds, 0)
+    assert.equal(assigned.statusCategory, 'in-progress')
+
+    assert.equal(report.totals.mySeconds, 5400)
+    assert.equal(report.totals.touched, 1)
+    assert.equal(report.totals.loggedIssues, 2)
+    assert.equal(report.totals.assigned, 1)
+
+    const tempoRequest = stub.requests.find((request) => request.path === '/worklogs')
+    assert.equal(tempoRequest.headers.authorization, 'Bearer tempo-token')
+    assert.equal(tempoRequest.query.get('authorAccountId'), 'acc-me')
+
+    const assignedQuery = stub.requests.find((request) => request.body?.jql?.includes('statusCategory'))
+    assert.match(assignedQuery.body.jql, /statusCategory != Done/)
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('sin Tempo avisa y deja el tiempo sin calcular', async () => {
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': { status: 200, body: { issues: [ISSUE] } },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const report = await buildDailyReport({ jira, date: DATE })
+    assert.equal(report.timeSource, 'unavailable')
+    assert.equal(report.totals.mySeconds, 0)
+    assert.equal(report.rows.length, 1)
+    assert.equal(report.rows[0].touched, true)
+    assert.equal(report.rows[0].assigned, true)
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('formatDuration y sumSeconds', async () => {
+  assert.equal(formatDuration(5400), '1h 30m')
+  assert.equal(formatDuration(0), '0h 00m')
+  assert.equal(formatDuration(3540), '0h 59m')
+  assert.equal(sumSeconds([{ timeSpentSeconds: 60 }, { timeSpentSeconds: 90 }]), 150)
+})
+
+await check('oculta tareas padre sin tiempo y conserva las que llevan horas', async () => {
+  const HU = {
+    id: '3003',
+    key: 'FOR-3',
+    fields: { summary: 'HU padre', issuetype: { name: 'HU' }, status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } } },
+  }
+  const DES = {
+    id: '4004',
+    key: 'FOR-4',
+    fields: { summary: 'DES hija', issuetype: { name: 'Desarrollo' }, status: { name: 'Done', statusCategory: { key: 'done' } } },
+  }
+  const HU_LOGGED = {
+    id: '5005',
+    key: 'FOR-5',
+    fields: { summary: 'HU con horas', issuetype: { name: 'HU' }, status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } } },
+  }
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': (ctx) => {
+      const jql = ctx.body.jql
+      if (jql.includes('updatedBy')) return { status: 200, body: { issues: [HU, DES] } }
+      if (jql.includes('statusCategory')) return { status: 200, body: { issues: [HU_LOGGED] } }
+      return { status: 200, body: { issues: [] } }
+    },
+    'GET /worklogs': {
+      status: 200,
+      body: {
+        metadata: { count: 1 },
+        results: [{ issue: { id: 5005 }, author: { accountId: 'acc-me' }, timeSpentSeconds: 1800, startDate: DATE }],
+      },
+    },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const tempo = createTempoClient({ token: 'tt', baseUrl: stub.baseUrl })
+    const report = await buildDailyReport({ jira, tempo, date: DATE })
+
+    assert.equal(report.rows.some((row) => row.key === 'FOR-3'), false, 'la HU sin tiempo debe ocultarse')
+    assert.equal(report.rows.some((row) => row.key === 'FOR-5'), true, 'la HU con horas debe quedarse')
+    assert.equal(report.rows.some((row) => row.key === 'FOR-4'), true, 'la hija debe quedarse')
+    assert.equal(report.excludedContainers, 1)
+    assert.deepEqual(report.containerTypes, ['HU', 'DT', 'Epic'])
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('ordena por DOING, TO DO, BLOCKED y DONE', async () => {
+  const statuses = ['DONE', 'BLOCKED', 'TO DO', 'DOING', 'PENDING']
+  const issues = statuses.map((status, index) => ({
+    id: String(6000 + index),
+    key: `FOR-${index}`,
+    fields: {
+      summary: `Tarea ${status}`,
+      issuetype: { name: 'Desarrollo' },
+      status: { name: status, statusCategory: { key: status === 'DONE' ? 'done' : 'indeterminate' } },
+    },
+  }))
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': (ctx) =>
+      ctx.body.jql.includes('updatedBy')
+        ? { status: 200, body: { issues } }
+        : { status: 200, body: { issues: [] } },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const report = await buildDailyReport({ jira, date: DATE })
+    assert.deepEqual(
+      report.rows.map((row) => row.status),
+      ['DOING', 'TO DO', 'BLOCKED', 'PENDING', 'DONE'],
+      'los estados desconocidos van justo antes de DONE',
+    )
+  } finally {
+    await stub.close()
+  }
+})
+
+function mockResponse() {
+  return {
+    statusCode: 0,
+    headers: {},
+    body: '',
+    writeHead(code, headers) {
+      this.statusCode = code
+      this.headers = headers
+    },
+    end(chunk) {
+      this.body = chunk ?? ''
+    },
+  }
+}
+
+await check('/api/health responde ok', async () => {
+  const handler = createApiHandler({ loadReportImpl: async () => ({}) })
+  const res = mockResponse()
+  await handler({ method: 'GET', url: '/api/health' }, res)
+  assert.equal(res.statusCode, 200)
+  assert.deepEqual(JSON.parse(res.body), { ok: true })
+})
+
+await check('/api/report devuelve el informe inyectado', async () => {
+  let received = null
+  const handler = createApiHandler({
+    loadReportImpl: async (date) => {
+      received = date
+      return { date, rows: [], totals: {} }
+    },
+  })
+  const res = mockResponse()
+  await handler({ method: 'GET', url: '/api/report?date=2026-11-27' }, res)
+  assert.equal(res.statusCode, 200)
+  assert.equal(received, '2026-11-27')
+  assert.equal(JSON.parse(res.body).date, '2026-11-27')
+})
+
+await check('/api/report rechaza una fecha invalida', async () => {
+  const handler = createApiHandler({ loadReportImpl: async () => ({}) })
+  const res = mockResponse()
+  await handler({ method: 'GET', url: '/api/report?date=27-11-2026' }, res)
+  assert.equal(res.statusCode, 400)
+})
+
+await check('/api/report propaga el fallo de Jira como 502', async () => {
+  const handler = createApiHandler({
+    loadReportImpl: async () => {
+      throw new Error('JIRA_BASE_URL debe usar https')
+    },
+  })
+  const res = mockResponse()
+  await handler({ method: 'GET', url: '/api/report?date=2026-11-27' }, res)
+  assert.equal(res.statusCode, 502)
+  assert.match(JSON.parse(res.body).error, /https/)
+})
+
+function mockRequest(method, url, body) {
+  const payload = body === undefined ? null : Buffer.from(JSON.stringify(body))
+  return {
+    method,
+    url,
+    async *[Symbol.asyncIterator]() {
+      if (payload) yield payload
+    },
+  }
+}
+
+await check('crea y borra worklogs en Tempo con el payload correcto', async () => {
+  const stub = await startStub({
+    'POST /worklogs': (ctx) => ({ status: 200, body: { ...ctx.body, tempoWorklogId: 9001 } }),
+    'DELETE /worklogs/9001': { status: 200, body: {} },
+  })
+  try {
+    const tempo = createTempoClient({ token: 'tok', baseUrl: stub.baseUrl })
+    const created = await tempo.createWorklog({
+      issueId: 1001,
+      authorAccountId: 'acc-me',
+      startDate: DATE,
+      timeSpentSeconds: 3600,
+      description: 'hola',
+    })
+    assert.equal(created.tempoWorklogId, 9001)
+    const posted = stub.requests.find((request) => request.method === 'POST')
+    assert.deepEqual(posted.body, {
+      issueId: 1001,
+      authorAccountId: 'acc-me',
+      startDate: DATE,
+      timeSpentSeconds: 3600,
+      description: 'hola',
+    })
+    assert.equal(posted.headers.authorization, 'Bearer tok')
+    await tempo.deleteWorklog(9001)
+    assert.equal(stub.requests.some((request) => request.method === 'DELETE' && request.path === '/worklogs/9001'), true)
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('POST /api/worklogs valida los campos obligatorios', async () => {
+  const handler = createApiHandler({ services: {} })
+  const invalid = [
+    { date: DATE, seconds: 3600 },
+    { issueId: 0, date: DATE, seconds: 3600 },
+    { issueId: 1001, date: '27-11-2026', seconds: 3600 },
+    { issueId: 1001, date: DATE, seconds: 0 },
+    { issueId: 1001, date: DATE, seconds: 90000 },
+  ]
+  for (const payload of invalid) {
+    const res = mockResponse()
+    await handler(mockRequest('POST', '/api/worklogs', payload), res)
+    assert.equal(res.statusCode, 400, JSON.stringify(payload))
+  }
+})
+
+await check('pide confirmacion antes de duplicar tiempo en la misma incidencia', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bita-'))
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'GET /worklogs': {
+      status: 200,
+      body: {
+        metadata: { count: 1 },
+        results: [{ tempoWorklogId: 7000, issue: { id: 1001 }, author: { accountId: 'acc-me' }, timeSpentSeconds: 1800, startDate: DATE }],
+      },
+    },
+    'POST /worklogs': (ctx) => ({ status: 200, body: { ...ctx.body, tempoWorklogId: 9002 } }),
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const tempo = createTempoClient({ token: 't', baseUrl: stub.baseUrl })
+    const ledger = createLedger(join(dir, 'log.json'))
+    const handler = createApiHandler({ services: { jira, tempo, ledger } })
+
+    const first = mockResponse()
+    await handler(mockRequest('POST', '/api/worklogs', { issueId: 1001, date: DATE, seconds: 3600 }), first)
+    assert.equal(first.statusCode, 409)
+    assert.equal(JSON.parse(first.body).existingSeconds, 1800)
+
+    const second = mockResponse()
+    await handler(mockRequest('POST', '/api/worklogs', { issueId: 1001, date: DATE, seconds: 3600, confirm: true }), second)
+    assert.equal(second.statusCode, 201)
+    assert.equal(JSON.parse(second.body).worklog.id, 9002)
+    assert.equal(ledger.has('9002'), true)
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('solo permite borrar worklogs creados desde Bita', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bita-'))
+  const stub = await startStub({ 'DELETE /worklogs/9002': { status: 200, body: {} } })
+  try {
+    const tempo = createTempoClient({ token: 't', baseUrl: stub.baseUrl })
+    const ledger = createLedger(join(dir, 'log.json'))
+    ledger.add({ id: 9002, issueId: 1001, date: DATE, seconds: 3600 })
+    const handler = createApiHandler({ services: { jira: null, tempo, ledger } })
+
+    const foreign = mockResponse()
+    await handler({ method: 'DELETE', url: '/api/worklogs/7000' }, foreign)
+    assert.equal(foreign.statusCode, 403)
+
+    const own = mockResponse()
+    await handler({ method: 'DELETE', url: '/api/worklogs/9002' }, own)
+    assert.equal(own.statusCode, 200)
+    assert.equal(ledger.has('9002'), false)
+    assert.equal(stub.requests.some((request) => request.method === 'DELETE'), true)
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('GET /api/worklogs marca los worklogs creados por Bita', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bita-'))
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'GET /worklogs': {
+      status: 200,
+      body: {
+        metadata: { count: 2 },
+        results: [
+          { tempoWorklogId: 7000, issue: { id: 1001 }, author: { accountId: 'acc-me' }, timeSpentSeconds: 1800 },
+          { tempoWorklogId: 9002, issue: { id: 1001 }, author: { accountId: 'acc-me' }, timeSpentSeconds: 3600, description: 'X' },
+        ],
+      },
+    },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const tempo = createTempoClient({ token: 't', baseUrl: stub.baseUrl })
+    const ledger = createLedger(join(dir, 'log.json'))
+    ledger.add({ id: 9002 })
+    const handler = createApiHandler({ services: { jira, tempo, ledger } })
+
+    const res = mockResponse()
+    await handler({ method: 'GET', url: `/api/worklogs?issueId=1001&date=${DATE}` }, res)
+    assert.equal(res.statusCode, 200)
+    const body = JSON.parse(res.body)
+    assert.equal(body.totalSeconds, 5400)
+    assert.deepEqual(body.worklogs.map((entry) => entry.ours), [false, true])
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('la jornada por defecto es 8h y el viernes 7h', async () => {
+  assert.equal(targetSecondsFor('2026-11-26', DEFAULT_HOURS), 8 * 3600, 'jueves')
+  assert.equal(targetSecondsFor('2026-11-27', DEFAULT_HOURS), 7 * 3600, 'viernes')
+  assert.equal(targetSecondsFor('2026-11-28', DEFAULT_HOURS), 0, 'sábado')
+  const report = await buildDailyReport({ jira: null, date: '2026-11-27' }).catch(() => null)
+  assert.equal(report, null, 'sin jira no debe construir informe')
+})
+
+await check('GET /api/settings devuelve la jornada por defecto', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bita-'))
+  const settings = createSettings(join(dir, 'settings.json'))
+  const handler = createApiHandler({ services: { settings } })
+  const res = mockResponse()
+  await handler({ method: 'GET', url: '/api/settings' }, res)
+  assert.equal(res.statusCode, 200)
+  const body = JSON.parse(res.body)
+  assert.equal(body.hours.mon, 8)
+  assert.equal(body.hours.fri, 7)
+  assert.equal(body.hours.sat, 0)
+})
+
+await check('PUT /api/settings valida y persiste sin tocar el resto', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bita-'))
+  const file = join(dir, 'settings.json')
+  const handler = createApiHandler({ services: { settings: createSettings(file) } })
+
+  const outOfRange = mockResponse()
+  await handler(mockRequest('PUT', '/api/settings', { hours: { mon: 40 } }), outOfRange)
+  assert.equal(outOfRange.statusCode, 400)
+
+  const unknownDay = mockResponse()
+  await handler(mockRequest('PUT', '/api/settings', { hours: { funday: 8 } }), unknownDay)
+  assert.equal(unknownDay.statusCode, 400)
+
+  const ok = mockResponse()
+  await handler(mockRequest('PUT', '/api/settings', { hours: { mon: 6.5 } }), ok)
+  assert.equal(ok.statusCode, 200)
+  const stored = createSettings(file).read()
+  assert.equal(stored.hours.mon, 6.5)
+  assert.equal(stored.hours.tue, 8, 'el resto se conserva')
+})
+
+await check('clasifica que hizo el usuario en la incidencia', async () => {
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': (ctx) =>
+      ctx.body.jql.includes('updatedBy')
+        ? { status: 200, body: { issues: [ISSUE] } }
+        : { status: 200, body: { issues: [] } },
+    'GET /rest/api/3/issue/FOR-1/changelog': {
+      status: 200,
+      body: {
+        startAt: 0,
+        maxResults: 100,
+        total: 4,
+        values: [
+          { id: '1', author: { accountId: 'acc-me' }, created: `${DATE}T10:00:00.000+0100`, items: [{ field: 'status', fromString: 'TO DO', toString: 'DOING' }] },
+          { id: '2', author: { accountId: 'acc-me' }, created: `${DATE}T11:00:00.000+0100`, items: [{ field: 'summary' }] },
+          { id: '3', author: { accountId: 'acc-other' }, created: `${DATE}T12:00:00.000+0100`, items: [{ field: 'status' }] },
+          { id: '4', author: { accountId: 'acc-me' }, created: '2026-11-20T10:00:00.000+0100', items: [{ field: 'status' }] },
+        ],
+      },
+    },
+    'GET /rest/api/3/issue/FOR-1/comment': {
+      status: 200,
+      body: {
+        startAt: 0,
+        maxResults: 100,
+        total: 2,
+        comments: [
+          { id: 'c1', author: { accountId: 'acc-me' }, created: `${DATE}T09:00:00.000+0100` },
+          { id: 'c2', author: { accountId: 'acc-other' }, created: `${DATE}T09:00:00.000+0100` },
+        ],
+      },
+    },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const report = await buildDailyReport({ jira, date: DATE })
+    const row = report.rows.find((item) => item.key === 'FOR-1')
+    assert.equal(row.activity.transitions, 1, 'solo la transición propia del día')
+    assert.equal(row.activity.comments, 1, 'solo el comentario propio del día')
+    assert.equal(row.activity.fieldEdits, 1, 'la edición de summary')
+    assert.equal(row.activity.worklogs, 0)
+    assert.deepEqual(row.activity.statusChanges, [{ from: 'TO DO', to: 'DOING' }])
+    assert.deepEqual(row.activity.editedFields, ['summary'])
+    assert.equal(row.meaningful, true)
+    assert.equal(row.activityLabel, '1 transición · 1 comentario · edición de campos')
+    assert.deepEqual(
+      row.activityParts.map((part) => part.label),
+      ['1 transición', '1 comentario', 'edición de campos'],
+    )
+    assert.deepEqual(
+      row.activityParts.map((part) => part.detail),
+      ['TO DO→DOING', '', 'Título'],
+      'cada tooltip lleva su propio detalle',
+    )
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('marca la asignacion para distinguir trabajo propio del de otros', async () => {
+  const OTHER = {
+    id: '7007',
+    key: 'FOR-7',
+    fields: {
+      summary: 'De otra persona',
+      status: { name: 'DOING', statusCategory: { key: 'indeterminate' } },
+      issuetype: { name: 'Desarrollo' },
+      assignee: { accountId: 'acc-other', displayName: 'Ana Pérez' },
+    },
+  }
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': (ctx) =>
+      ctx.body.jql.includes('updatedBy')
+        ? { status: 200, body: { issues: [ISSUE, OTHER] } }
+        : { status: 200, body: { issues: [] } },
+    'GET /rest/api/3/issue/FOR-1/changelog': { status: 200, body: { startAt: 0, maxResults: 100, total: 0, values: [] } },
+    'GET /rest/api/3/issue/FOR-1/comment': { status: 200, body: { startAt: 0, maxResults: 100, total: 0, comments: [] } },
+    'GET /rest/api/3/issue/FOR-7/changelog': { status: 200, body: { startAt: 0, maxResults: 100, total: 0, values: [] } },
+    'GET /rest/api/3/issue/FOR-7/comment': { status: 200, body: { startAt: 0, maxResults: 100, total: 0, comments: [] } },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const report = await buildDailyReport({ jira, date: DATE })
+    assert.equal(report.rows.find((row) => row.key === 'FOR-1').isMine, true)
+    assert.equal(report.rows.find((row) => row.key === 'FOR-7').isMine, false)
+    assert.equal(report.rows.find((row) => row.key === 'FOR-7').assignee, 'Ana Pérez')
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('detecta menciones reales en ADF y en texto plano', async () => {
+  const { mentionsMe, adfToText, buildMentions } = await import('../server/mentions.js')
+  const adf = {
+    type: 'doc',
+    content: [
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: 'hola ' },
+          { type: 'mention', attrs: { id: 'acc-me', text: '@Noelia Muñoz' } },
+        ],
+      },
+    ],
+  }
+  assert.equal(mentionsMe(adf, 'acc-me'), true)
+  assert.equal(mentionsMe(adf, 'acc-other'), false)
+  assert.equal(mentionsMe('texto [~accountId:acc-me]', 'acc-me'), true)
+  assert.equal(mentionsMe('hola a todos', 'acc-me'), false)
+  assert.equal(adfToText(adf).trim(), 'hola @Noelia Muñoz')
+
+  const now = new Date().toISOString()
+  const fakeJira = {
+    searchMentions: async () => ({
+      jql: 'comment ~ currentUser()',
+      failed: false,
+      issues: [{ key: 'FOR-1', fields: { summary: 'Uno', status: { name: 'DOING' } } }],
+    }),
+    getIssueComments: async () => [
+      { id: 'c1', author: { accountId: 'acc-other', displayName: 'Ana' }, created: now, body: adf },
+      { id: 'c2', author: { accountId: 'acc-me', displayName: 'Noelia' }, created: now, body: adf },
+      { id: 'c3', author: { accountId: 'acc-other', displayName: 'Ana' }, created: '2020-01-01T00:00:00Z', body: adf },
+      { id: 'c4', author: { accountId: 'acc-other', displayName: 'Ana' }, created: now, body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'sin mencion' }] }] } },
+    ],
+  }
+  const found = await buildMentions({ jira: fakeJira, accountId: 'acc-me', days: 14 })
+  assert.equal(found.total, 1, 'solo la mención ajena y reciente')
+  assert.equal(found.mentions[0].id, 'FOR-1:c1')
+  assert.equal(found.mentions[0].excerpt, 'hola @Noelia Muñoz')
+})
+
+await check('la fusion de menciones conserva la identidad de las que no cambian', async () => {
+  const { mergeMentions } = await import('../src/lib/useMentions.js')
+  const first = { id: 'FOR-1:10', created: 'c1', excerpt: 'e1', status: 'DOING', summary: 'm1' }
+  const second = { id: 'FOR-2:20', created: 'c2', excerpt: 'e2', status: 'DONE', summary: 'm2' }
+  const merged = mergeMentions([first, second], [{ ...second }, { ...first }])
+  assert.equal(merged[0], second, 'sin cambios, se reutiliza el objeto anterior')
+  assert.equal(merged[1], first)
+
+  const changed = mergeMentions([first], [{ ...first, status: 'DONE' }])
+  assert.notEqual(changed[0], first, 'si cambia, se reemplaza')
+  assert.equal(changed[0].status, 'DONE')
+})
+
+await check('edita un worklog preservando hora, atributos y facturacion', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bita-'))
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'GET /worklogs/9002': {
+      status: 200,
+      body: {
+        tempoWorklogId: 9002,
+        startDate: DATE,
+        startTime: '09:15:00',
+        billableSeconds: 3600,
+        attributes: [{ key: 'X', value: 'Y' }],
+        timeSpentSeconds: 1800,
+        description: 'antes',
+      },
+    },
+    'PUT /worklogs/9002': (ctx) => ({ status: 200, body: { ...ctx.body, tempoWorklogId: 9002 } }),
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const tempo = createTempoClient({ token: 't', baseUrl: stub.baseUrl })
+    const ledger = createLedger(join(dir, 'log.json'))
+    ledger.add({ id: 9002, issueId: 1001, date: DATE, seconds: 1800 })
+    const handler = createApiHandler({ services: { jira, tempo, ledger } })
+
+    const invalid = mockResponse()
+    await handler(mockRequest('PUT', '/api/worklogs/9002', { seconds: 0 }), invalid)
+    assert.equal(invalid.statusCode, 400)
+
+    const res = mockResponse()
+    await handler(mockRequest('PUT', '/api/worklogs/9002', { seconds: 2700, description: 'después' }), res)
+    assert.equal(res.statusCode, 200)
+
+    const put = stub.requests.find((request) => request.method === 'PUT')
+    assert.equal(put.body.timeSpentSeconds, 2700)
+    assert.equal(put.body.description, 'después')
+    assert.equal(put.body.startDate, DATE)
+    assert.equal(put.body.startTime, '09:15:00', 'no se pierde la hora de inicio')
+    assert.deepEqual(put.body.attributes, [{ key: 'X', value: 'Y' }], 'no se pierden los atributos')
+    assert.equal(put.body.billableSeconds, 3600)
+    assert.equal(ledger.list().find((entry) => String(entry.id) === '9002').seconds, 2700)
+  } finally {
+    await stub.close()
+  }
+})
+
+const failed = results.filter((result) => !result.ok)
+for (const result of results) {
+  console.log(`${result.ok ? 'PASS' : 'FAIL'} ${result.name}${result.ok ? '' : ` => ${result.message}`}`)
+}
+console.log(`\n${results.length - failed.length}/${results.length} comprobaciones OK`)
+process.exit(failed.length ? 1 : 0)

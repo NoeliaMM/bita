@@ -1,0 +1,338 @@
+import { DEFAULT_HOURS, targetSecondsFor, weekdayOf } from './settings.js'
+
+export function sumSeconds(worklogs) {
+  return worklogs.reduce((total, entry) => total + Number(entry.timeSpentSeconds || 0), 0)
+}
+
+export function formatDuration(seconds) {
+  const minutes = Math.round(Number(seconds || 0) / 60)
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  return `${hours}h ${String(rest).padStart(2, '0')}m`
+}
+
+/**
+ * Task types that only group work: user stories, technical debt and epics.
+ * They are hidden unless they actually carry logged time.
+ */
+export const DEFAULT_CONTAINER_TYPES = ['HU', 'DT', 'Epic']
+
+export const STATUS_ORDER = ['DOING', 'TO DO', 'BLOCKED', 'DONE']
+
+const ACTIVITY_CONCURRENCY = 4
+
+/**
+ * Rank used to group the day by workflow state. Unknown statuses (for example
+ * PENDING or FAILED from QA) sit right before DONE, so closed work stays last.
+ */
+export function statusRank(status) {
+  const normalized = String(status ?? '').trim().toUpperCase()
+  const index = STATUS_ORDER.indexOf(normalized)
+  if (index >= 0) return index
+  return STATUS_ORDER.indexOf('DONE') - 0.5
+}
+
+export function containerTypesFromEnv(value = process.env.JIRA_CONTAINER_TYPES) {
+  const raw = String(value ?? '').trim()
+  const list = raw ? raw.split(',') : DEFAULT_CONTAINER_TYPES
+  return new Set(list.map((item) => item.trim()).filter(Boolean))
+}
+
+const FIELD_LABELS = {
+  summary: 'Título',
+  description: 'Descripción',
+  status: 'Estado',
+  resolution: 'Resolución',
+  assignee: 'Asignado',
+  reporter: 'Informador',
+  priority: 'Prioridad',
+  labels: 'Etiquetas',
+  duedate: 'Fecha límite',
+  components: 'Componentes',
+  fixVersions: 'Versiones',
+  sprint: 'Sprint',
+  parent: 'Padre',
+  issuetype: 'Tipo',
+  project: 'Proyecto',
+  environment: 'Entorno',
+  security: 'Nivel de seguridad',
+  timetracking: 'Estimación',
+  timespent: 'Tiempo dedicado',
+  timeestimate: 'Estimación restante',
+  attachment: 'Adjuntos',
+  issuelinks: 'Enlaces',
+  rank: 'Ranking',
+  votes: 'Votos',
+  watchers: 'Seguidores',
+}
+
+function fieldLabel(field) {
+  return FIELD_LABELS[field] ?? field
+}
+
+/**
+ * Splits the activity into parts, each with its own tooltip detail:
+ * transitions carry the status path, field edits carry the field names.
+ */
+export function describeActivityParts(activity) {
+  if (!activity) return []
+  const parts = []
+
+  if (activity.created) parts.push({ key: 'created', label: 'creada', detail: '' })
+
+  if (activity.transitions) {
+    parts.push({
+      key: 'transitions',
+      label: `${activity.transitions} ${activity.transitions === 1 ? 'transición' : 'transiciones'}`,
+      detail: (activity.statusChanges ?? []).map((change) => `${change.from}→${change.to}`).join(', '),
+    })
+  }
+
+  if (activity.comments) {
+    parts.push({
+      key: 'comments',
+      label: `${activity.comments} ${activity.comments === 1 ? 'comentario' : 'comentarios'}`,
+      detail: '',
+    })
+  }
+
+  if (activity.worklogs) {
+    parts.push({
+      key: 'worklogs',
+      label: `${activity.worklogs} ${activity.worklogs === 1 ? 'worklog' : 'worklogs'}`,
+      detail: '',
+    })
+  }
+
+  if (activity.fieldEdits) {
+    parts.push({
+      key: 'fields',
+      label: activity.fieldEdits === 1 ? 'edición de campos' : `${activity.fieldEdits} ediciones`,
+      detail: (activity.editedFields ?? []).map(fieldLabel).join(', '),
+    })
+  }
+
+  return parts
+}
+
+/** Plain-text summary, used by the CLI. */
+export function describeActivity(activity) {
+  return describeActivityParts(activity).map((part) => part.label).join(' · ')
+}
+
+/** True when the day does not consist only of silent field edits. */
+export function isMeaningful(activity) {
+  return Boolean(
+    activity && (activity.created || activity.transitions || activity.comments || activity.worklogs),
+  )
+}
+
+async function mapLimit(items, limit, mapper) {
+  const results = new Array(items.length)
+  let cursor = 0
+  const size = Math.max(1, Math.min(limit, items.length))
+  const workers = Array.from({ length: size }, async () => {
+    while (cursor < items.length) {
+      const index = cursor
+      cursor += 1
+      results[index] = await mapper(items[index], index)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
+function toRow(issue, containers) {
+  const status = issue.fields?.status
+  const issueType = issue.fields?.issuetype?.name ?? ''
+  return {
+    id: String(issue.id),
+    key: issue.key,
+    summary: issue.fields?.summary ?? '(sin titulo)',
+    status: status?.name ?? '',
+    statusCategory: status?.statusCategory?.key ?? '',
+    issueType,
+    isContainer: containers.has(issueType.toLowerCase()),
+    assigneeId: issue.fields?.assignee?.accountId ?? '',
+    assignee: issue.fields?.assignee?.displayName ?? '',
+    touched: false,
+    logged: false,
+    assigned: false,
+    mySeconds: 0,
+    entries: 0,
+  }
+}
+
+/**
+ * Read-only daily report. It merges three Jira/Tempo facts into one row per
+ * issue:
+ *  - touched: the user created, edited or commented on it that day
+ *  - logged:  the user logged time on it that day (Tempo)
+ *  - assigned: it is assigned to the user and still open
+ *
+ * Container types (HU, DT, Epic) are hidden unless they carry logged time:
+ * a parent task that never takes hours is noise in a timesheet.
+ *
+ * Nothing here writes to Jira or Tempo.
+ */
+export async function buildDailyReport({
+  jira,
+  tempo = null,
+  date,
+  containerTypes = containerTypesFromEnv(),
+  hours = DEFAULT_HOURS,
+}) {
+  const me = await jira.getMyself()
+  const touched = await jira.findTouchedIssues(date, me.accountId)
+  const assigned = await jira.findAssignedIssues()
+
+  const containers = containerTypes instanceof Set ? containerTypes : new Set(containerTypes)
+  const containerKeys = new Set([...containers].map((item) => item.toLowerCase()))
+
+  const rows = new Map()
+  const sourceIssues = new Map()
+  const upsert = (issue) => {
+    const id = String(issue.id)
+    let row = rows.get(id)
+    if (!row) {
+      row = toRow(issue, containerKeys)
+      rows.set(id, row)
+      sourceIssues.set(id, issue)
+    }
+    return row
+  }
+
+  for (const issue of touched.issues) upsert(issue).touched = true
+  for (const issue of assigned.issues) upsert(issue).assigned = true
+
+  let worklogs = []
+  if (tempo) {
+    worklogs = await tempo.getWorklogs({ from: date, to: date, accountId: me.accountId })
+  }
+
+  const loggedOnly = new Map()
+  for (const entry of worklogs) {
+    const id = String(entry.issueId ?? entry.issue?.id ?? '')
+    if (!id) continue
+    const row = rows.get(id)
+    if (row) {
+      row.logged = true
+      row.mySeconds += Number(entry.timeSpentSeconds || 0)
+      row.entries += 1
+    } else {
+      const group = loggedOnly.get(id) ?? []
+      group.push(entry)
+      loggedOnly.set(id, group)
+    }
+  }
+
+  for (const [id, entries] of loggedOnly) {
+    let issue = null
+    try {
+      issue = await jira.getIssue(id)
+    } catch {
+      issue = null
+    }
+    const row = issue
+      ? upsert(issue)
+      : {
+          id,
+          key: `#${id}`,
+          summary: '(incidencia no accesible)',
+          status: '',
+          statusCategory: '',
+          issueType: '',
+          isContainer: false,
+          touched: false,
+          assigned: false,
+          logged: false,
+          mySeconds: 0,
+          entries: 0,
+        }
+    row.logged = true
+    row.mySeconds += sumSeconds(entries)
+    row.entries += entries.length
+    if (!issue) rows.set(id, row)
+  }
+
+  const allRows = [...rows.values()]
+  const visible = allRows.filter((row) => !row.isContainer || row.logged)
+
+  for (const row of visible) {
+    row.isMine = Boolean(row.assigneeId) && row.assigneeId === me.accountId
+  }
+
+  // Acumulado de la incidencia hasta la fecha del informe, en una sola consulta
+  // con todos los ids (Tempo acepta issueId repetido como filtro).
+  const historical = new Map()
+  if (tempo && visible.length > 0) {
+    try {
+      const ids = visible.map((row) => Number(row.id)).filter((id) => Number.isFinite(id) && id > 0)
+      const logs = await tempo.getWorklogs({
+        from: '2000-01-01',
+        to: date,
+        accountId: me.accountId,
+        issueIds: ids,
+      })
+      for (const entry of logs) {
+        const id = String(entry.issue?.id ?? entry.issueId ?? '')
+        if (!id) continue
+        historical.set(id, (historical.get(id) ?? 0) + Number(entry.timeSpentSeconds || 0))
+      }
+    } catch {
+      // Sin histórico no se rompe el informe: la columna queda a cero.
+    }
+  }
+  for (const row of visible) {
+    row.totalSeconds = historical.get(row.id) ?? 0
+  }
+
+  // Only the issues updatedBy already selected get the expensive detail: the
+  // changelog and comment trail of each issue, classified by author and day.
+  const touchedRows = visible.filter((row) => row.touched)
+  await mapLimit(touchedRows, ACTIVITY_CONCURRENCY, async (row) => {
+    try {
+      const activity = await jira.getIssueActivity(row.key, { accountId: me.accountId, date })
+      const issue = sourceIssues.get(row.id)
+      activity.created = issue?.fields?.creator?.accountId === me.accountId
+        && String(issue?.fields?.created ?? '').slice(0, 10) === date
+      row.activity = activity
+      row.activityParts = describeActivityParts(activity)
+      row.activityLabel = describeActivity(activity)
+      row.meaningful = isMeaningful(activity)
+    } catch {
+      row.activity = null
+      row.activityLabel = ''
+      row.meaningful = false
+    }
+  })
+
+  visible.sort((a, b) => {
+    const byStatus = statusRank(a.status) - statusRank(b.status)
+    return byStatus || b.mySeconds - a.mySeconds || a.key.localeCompare(b.key)
+  })
+
+  const siteUrl = typeof jira.getSiteUrl === 'function' ? jira.getSiteUrl() : ''
+
+  return {
+    date,
+    user: { accountId: me.accountId, displayName: me.displayName ?? me.emailAddress ?? '' },
+    siteUrl,
+    jql: touched.jql,
+    assignedJql: assigned.jql,
+    precise: touched.precise,
+    assignedFailed: Boolean(assigned.failed),
+    containerTypes: [...containers],
+    excludedContainers: allRows.length - visible.length,
+    timeSource: tempo ? 'tempo' : 'unavailable',
+    target: { seconds: targetSecondsFor(date, hours), weekday: weekdayOf(date) },
+    rows: visible,
+    totals: {
+      issues: visible.length,
+      touched: visible.filter((row) => row.touched).length,
+      loggedIssues: visible.filter((row) => row.logged).length,
+      assigned: visible.filter((row) => row.assigned && row.statusCategory !== 'done').length,
+      mySeconds: visible.reduce((total, row) => total + row.mySeconds, 0),
+    },
+  }
+}

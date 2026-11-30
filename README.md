@@ -1,0 +1,117 @@
+# Bita
+
+Aplicación web personal para visualizar y resumir la actividad diaria y el tiempo dedicado a incidencias.
+
+## Requisitos
+- Node.js 20.19+ o 22.12+
+- npm
+
+## Arranque
+
+Doble clic en **`arrancar-bita.cmd`** (en la raíz del proyecto). Levanta el servidor, espera a que responda y abre el navegador en http://localhost:5174/. Al cerrar la ventana o pulsar `Ctrl+C`, se detiene.
+
+Para tenerlo a mano, crea un acceso directo a ese `.cmd` en el escritorio de Windows.
+
+Desde WSL, lo mismo:
+
+```bash
+npm start
+```
+
+O el servidor en crudo, sin abrir el navegador:
+
+```bash
+npm install
+npm run dev
+```
+
+### Requisito: el enlace `~/bita`
+
+El `.cmd` entra al proyecto por un enlace en tu `$HOME`, para no arrastrar la `ñ` de `Muñoz` a través de cmd.exe:
+
+```bash
+ln -sfn "/mnt/c/Users/Noelia Muñoz/Documents/09.Personal/bita" ~/bita
+```
+
+Si mueves el proyecto, actualiza ese enlace y la ruta de `scripts/start.sh`.
+
+### Nota sobre `~/.bashrc`
+
+Si tu `.bashrc` define una función `npm()` que hace `docker compose exec`, este proyecto no tiene compose y el comando falla con `no configuration file provided`. La función del repo usa `command npm` cuando no hay `docker-compose.yml` al lado.
+
+## Comprobación
+
+```bash
+npm run build
+npm run check:report
+```
+
+`check:report` levanta un Jira simulado con `node:http` y verifica auth, detección de versión de API, reintento de 429 y la suma de worklogs. No necesita credenciales reales.
+
+## Informe diario desde Jira
+
+Dos formas de consultar el mismo informe, ambas de **solo lectura** (no se escriben worklogs ni en Jira ni en Tempo):
+
+**En la interfaz:** `npm run dev` y abre **Mi actividad**. El servidor de Vite monta `/api/report`, así que las credenciales nunca llegan al navegador.
+**En la terminal:** `npm run report` (o `npm run report -- --date 2026-11-27`, y `--json` para la salida cruda).
+
+1. Copia `.env.example` a `.env` y rellena `JIRA_BASE_URL`, `JIRA_EMAIL` y `JIRA_API_TOKEN`.
+2. Añade `TEMPO_API_TOKEN` para ver el tiempo. Es imprescindible: Tempo guarda sus worklogs en Jira a nombre de su cuenta de servicio, así que el autor real solo se conoce consultando la API de Tempo. Se crea en **Tempo → Settings → Data Access → API Integration → New Token**, con scope **Worklogs / View**. El token se muestra una sola vez y caduca a los 30 días por defecto.
+
+El **punto de color** junto a la clave indica el origen: verde = registrada hoy, azul = trabajada sin tiempo imputado, gris = asignada sin actividad. Las columnas **HOY** y **TOTAL** muestran lo imputado ese día y el acumulado de la incidencia hasta esa fecha, leído de Tempo en una sola consulta con todos los ids.
+
+Junto a ella, **Qué hiciste** desglosa la actividad real: transiciones de estado, comentarios, worklogs y ediciones de campos. Se calcula leyendo el changelog y los comentarios de cada incidencia tocada y filtrando por tu `accountId` y el día. Cuando solo aparece `edición de campos`, sabes que no hubo trabajo real: un cambio de etiqueta o de título cuenta igual para Jira, pero no para ti.
+
+La celda se recorta por ancho; el **tooltip** añade el recorrido de estados: `1 transición DOING→BLOCKED · edición de campos`. Con varias transiciones, todas en orden: `2 transiciones TO DO→DOING, DOING→DONE`.
+
+**Tareas padre:** los tipos `HU`, `DT` y `Epic` solo agrupan trabajo, así que se ocultan salvo que tengan horas registradas. Se configuran en `JIRA_CONTAINER_TYPES` (separados por comas): si además quieres ocultar `BUG`, `SOP` o `Issue`, añádelos a esa lista.
+
+### Imputar horas en Tempo
+
+En **Mi actividad**, la columna **HOY** es el botón. Sin tiempo muestra un reloj naranja; con tiempo, la duración subrayada. Al pulsarla se abre el diálogo con lo registrado ese día.
+
+- Cada registro se puede **editar** (horas, minutos, descripción) y, si lo creó Bita, **borrar**.
+- Si solo hay un registro, el diálogo se abre directamente en edición.
+- Al guardar se lee el worklog actual antes de reescribirlo, para no perder hora de inicio, atributos ni facturación.
+
+- Antes de escribir se consulta Tempo: si la incidencia ya tiene tiempo ese día, pide confirmación explícita (no bloquea, avisa).
+- Cada worklog creado se anota en `data/worklogs-log.json` con su `tempoWorklogId`.
+- Solo esos se pueden borrar desde la interfaz. Un worklog creado en Tempo o en Jira nunca se toca.
+- Si el periodo está cerrado o el token no tiene permiso de escritura, Tempo devuelve un error con su mensaje y no se escribe nada a medias.
+- Tempo limita cuánto se puede retroceder en la fecha: sirve para hoy o ayer, no para rellenar meses atrás.
+
+### Menciones
+
+La pantalla **Menciones** lista los comentarios de Jira de los últimos 14 días donde te nombran de verdad. No se fía de una búsqueda de texto: descarga cada comentario y comprueba que el nodo `mention` del ADF apunta a tu `accountId`. Un comentario tuyo no cuenta.
+
+Se revisa **cada 15 minutos** en segundo plano, desde cualquier pantalla. Cuando entra una mención nueva aparece un aviso abajo a la derecha y un contador rojo en la campana y en el menú lateral.
+
+La lista **no se reemplaza** al actualizar: se fusiona por id y solo se montan las filas nuevas, que aparecen arriba. El sondeo vive en un único proveedor (`MentionsProvider`), así que la cabecera y la pantalla comparten estado y no hay peticiones duplicadas.
+
+El estado de lectura se guarda en `localStorage` (`bita.mentions.seen.v2`) y **solo cambia cuando pulsas Marcar leídas**. Las pendientes llevan un punto azul, la etiqueta "nueva" y un fondo tenue; al marcarlas, la fila parpadea en verde y el contador desaparece.
+
+El estado de lectura empieza **vacío**: todo lo que no hayas marcado aparece como nuevo. Lo que sí se siembra al arrancar es el aviso emergente, para no disparar toasts con menciones antiguas al abrir la app.
+
+### Jornada laboral
+
+En **Configuración** defines las horas objetivo de cada día de la semana. Por defecto: 8 h de lunes a jueves y 7 h el viernes, fines de semana a 0. Se guarda en `data/settings.json` (ignorado por git).
+
+El Dashboard muestra una barra con lo imputado frente al objetivo de hoy y cuánto falta. Mi actividad repite el dato para la fecha consultada. Un día con 0 h objetivo se trata como no laborable: no hay barra ni exigencia.
+
+Las credenciales las lee únicamente el proceso de Node. Nunca se exponen al navegador, ni se guardan en `localStorage`, ni se imprimen en la salida. Con `npm run preview` funciona igual, sirviendo el build.
+
+## Persistencia
+No hay datos locales. La actividad y el tiempo se consultan a Jira y Tempo en cada visita mediante `/api/report`, y solo se muestran.
+
+## Estado
+- [x] Estructura inicial React + Vite
+- [x] Mi actividad como única pantalla: tocadas, sin imputar y asignadas
+- [x] Datos reales de Jira (sin datos de demostración)
+- [x] Jornada laboral configurable y progreso de imputación
+- [x] Imputar horas en Tempo desde la interfaz
+- [x] Informe diario de solo lectura en la terminal (`npm run report`)
+- [x] Conexión segura: API local, credenciales fuera del navegador
+- [ ] Informes semanales y mensuales
+
+## OpenCode
+Abre OpenCode desde la raíz del proyecto. Lee `AGENTS.md` antes de modificar código.

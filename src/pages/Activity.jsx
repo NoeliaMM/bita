@@ -1,0 +1,296 @@
+import { useMemo, useState } from 'react'
+import { Activity as ActivityIcon, AlarmClock, AlarmClockPlus, AlertTriangle, Clock3, ExternalLink, ListChecks, RefreshCw, Search } from 'lucide-react'
+import ImputeDialog from '../components/ImputeDialog'
+import StatCard from '../components/StatCard'
+import { localDateString } from '../lib/dates'
+import { useDailyReport } from '../lib/useDailyReport'
+import { formatDuration, isOpenAssigned, originLabel, workedToday } from '../lib/activityView'
+
+const TABS = [
+  { id: 'worked', label: 'Trabajado' },
+  { id: 'pending', label: 'Sin imputar' },
+  { id: 'assigned', label: 'Asignadas' },
+]
+
+const ORIGIN_DOT = {
+  Registrada: { tone: 'bg-emerald-500', hint: 'Tiempo registrado hoy' },
+  Tocada: { tone: 'bg-blue-500', hint: 'Trabajada hoy sin tiempo imputado' },
+  Asignada: { tone: 'bg-slate-300', hint: 'Asignada, sin actividad hoy' },
+}
+
+function KeyCell({ row, siteUrl }) {
+  const origin = ORIGIN_DOT[originLabel(row)] ?? ORIGIN_DOT.Asignada
+  return (
+    <div className="flex items-center gap-2">
+      <span className={`h-2 w-2 shrink-0 rounded-full ${origin.tone}`} title={origin.hint} />
+      {siteUrl ? (
+        <a
+          href={`${siteUrl}/browse/${row.key}`}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline"
+        >
+          {row.key}
+          <ExternalLink size={11} className="text-slate-300" />
+        </a>
+      ) : (
+        <span className="font-semibold text-blue-700">{row.key}</span>
+      )}
+    </div>
+  )
+}
+
+function IssueTable({ rows, siteUrl, empty, onImpute }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[720px] table-fixed text-left text-sm">
+        <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-400">
+          <tr>
+            <th className="w-[12%] px-4 py-3 font-semibold">Incidencia</th>
+            <th className="w-[38%] px-4 py-3 font-semibold">Título</th>
+            <th className="w-[10%] px-4 py-3 font-semibold">Estado</th>
+            <th className="w-[12%] px-4 py-3 font-semibold">Hoy</th>
+            <th className="w-[10%] px-4 py-3 font-semibold">Total</th>
+            <th className="hidden w-[18%] px-4 py-3 font-semibold xl:table-cell">Qué hiciste</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100">
+          {rows.map((row) => (
+            <tr key={row.id} className="hover:bg-slate-50/70">
+              <td className="px-4 py-3"><KeyCell row={row} siteUrl={siteUrl} /></td>
+              <td className="px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <span className="min-w-0 truncate text-slate-800" title={row.summary}>{row.summary}</span>
+                  {!row.isMine && !row.key.startsWith('#') && (
+                    <span className="max-w-[120px] shrink-0 truncate text-xs text-slate-400" title={row.assignee || 'Sin asignar'}>
+                      · {row.assignee || 'Sin asignar'}
+                    </span>
+                  )}
+                </div>
+              </td>
+              <td className="truncate px-4 py-3 text-slate-500" title={row.status}>{row.status || '—'}</td>
+              <td className="px-4 py-3">
+                <button
+                  onClick={() => onImpute?.(row)}
+                  title={row.mySeconds ? 'Editar el tiempo de hoy' : 'Imputar tiempo hoy'}
+                  aria-label={`${row.mySeconds ? 'Editar' : 'Imputar'} el tiempo de ${row.key}`}
+                  className="inline-flex items-center gap-1 rounded-lg px-1 py-1 font-semibold transition hover:bg-blue-50 active:scale-95"
+                >
+                  {row.mySeconds ? (
+                    <span className="text-slate-700 underline decoration-slate-300 decoration-dotted underline-offset-4">
+                      {formatDuration(row.mySeconds)}
+                    </span>
+                  ) : (
+                    <AlarmClockPlus size={17} className={workedToday(row) ? 'text-orange-500' : 'text-slate-300'} />
+                  )}
+                </button>
+              </td>
+              <td className="truncate px-4 py-3 text-slate-500" title="Tiempo acumulado en la incidencia hasta esta fecha">
+                {row.totalSeconds ? formatDuration(row.totalSeconds) : '—'}
+              </td>
+              <td className="hidden px-4 py-3 xl:table-cell">
+                {(row.activityParts ?? []).length === 0 ? (
+                  <span className="text-xs text-slate-400">—</span>
+                ) : (
+                  <div className="truncate text-xs text-slate-500">
+                    {row.activityParts.map((part, index) => (
+                      <span key={part.key}>
+                        {index > 0 && <span className="mx-1 text-slate-300">·</span>}
+                        <span
+                          title={part.detail || undefined}
+                          className={part.detail
+                            ? 'cursor-help underline decoration-slate-300 decoration-dotted underline-offset-2'
+                            : undefined}
+                        >
+                          {part.label}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </td>
+            </tr>
+          ))}
+          {rows.length === 0 && (
+            <tr>
+              <td colSpan="6" className="px-5 py-12 text-center text-slate-400">{empty}</td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+export default function Activity() {
+  const [date, setDate] = useState(localDateString())
+  const [query, setQuery] = useState('')
+  const [tab, setTab] = useState('worked')
+  const [imputing, setImputing] = useState(null)
+  const { report, error, loading, refreshing, reload } = useDailyReport(date)
+
+  const { worked, pending, assigned } = useMemo(() => {
+    if (!report) return { worked: [], pending: [], assigned: [] }
+    const allWorked = report.rows.filter(workedToday)
+    return {
+      worked: allWorked,
+      pending: allWorked.filter((row) => row.mySeconds === 0),
+      assigned: report.rows.filter((row) => isOpenAssigned(row) && !workedToday(row)),
+    }
+  }, [report])
+
+  const visible = useMemo(() => {
+    const source = tab === 'pending' ? pending : tab === 'assigned' ? assigned : worked
+    const needle = query.trim().toLowerCase()
+    if (!needle) return source
+    return source.filter((row) => `${row.key} ${row.summary} ${row.status}`.toLowerCase().includes(needle))
+  }, [tab, worked, pending, assigned, query])
+
+  const counts = { worked: worked.length, pending: pending.length, assigned: assigned.length }
+  const targetSeconds = report?.target?.seconds ?? 0
+  const imputed = report?.totals.mySeconds ?? 0
+  const remaining = Math.max(0, targetSeconds - imputed)
+  const percent = targetSeconds > 0 ? Math.min(100, Math.round((imputed / targetSeconds) * 100)) : 0
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight text-slate-900">Mi actividad</h1>
+          <p className="mt-2 text-sm text-slate-500">
+            Lo que has tocado, lo que falta por imputar y lo que tienes asignado.
+          </p>
+        </div>
+        <div className="flex items-end gap-3">
+          <label className="text-sm font-medium text-slate-600">
+            Fecha
+            <input
+              type="date"
+              value={date}
+              onChange={(event) => setDate(event.target.value)}
+              className="mt-1.5 block rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-400"
+            />
+          </label>
+          <button
+            onClick={reload}
+            disabled={refreshing}
+            title="Actualizar"
+            aria-label="Actualizar"
+            className="inline-flex h-[42px] w-[42px] items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition hover:bg-slate-50 active:scale-95 disabled:opacity-50"
+          >
+            <RefreshCw size={17} className={refreshing ? 'animate-spin' : ''} />
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-800">
+          <AlertTriangle size={17} className="mt-0.5 shrink-0" />
+          <div>
+            <span className="font-semibold">No se pudo cargar la actividad.</span> {error}
+          </div>
+        </div>
+      )}
+
+      {report && targetSeconds > 0 && (
+        <div className="card p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span className="font-medium text-slate-700">Jornada</span>
+            <span className="text-slate-500">
+              {formatDuration(imputed)} de {formatDuration(targetSeconds)}
+              {remaining > 0 ? (
+                <>
+                  {' · '}
+                  <span className="font-semibold text-red-600">faltan {formatDuration(remaining)}</span>
+                </>
+              ) : (
+                ' · completa'
+              )}
+            </span>
+          </div>
+          <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+            <div
+              className={`h-2.5 rounded-full transition-all ${remaining > 0 ? 'bg-blue-600' : 'bg-emerald-500'}`}
+              style={{ width: `${percent}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard label="Tiempo imputado" value={report ? formatDuration(imputed) : '—'} hint={targetSeconds > 0 ? `de ${formatDuration(targetSeconds)}` : 'Día no laborable'} icon={Clock3} tone="blue" />
+        <StatCard label="Tocadas" value={report ? report.totals.touched : '—'} hint="Con actividad tuya" icon={ActivityIcon} tone="emerald" />
+        <StatCard label="Sin imputar" value={report ? pending.length : '—'} hint="Tocadas sin horas" icon={AlarmClock} tone="amber" />
+        <StatCard label="Asignadas abiertas" value={report ? report.totals.assigned : '—'} hint="Pendientes de cerrar" icon={ListChecks} tone="violet" />
+      </div>
+
+      {report && report.timeSource !== 'tempo' && (
+        <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-800">
+          <AlertTriangle size={17} className="mt-0.5 shrink-0" />
+          <div>
+            Sin <code className="rounded bg-white px-1">TEMPO_API_TOKEN</code> no hay datos de tiempo, así que no puedo saber qué falta por imputar.
+          </div>
+        </div>
+      )}
+
+      {report?.excludedContainers > 0 && (
+        <p className="text-xs text-slate-400">
+          Se ocultan {report.excludedContainers} tareas padre ({report.containerTypes.join(', ')}) sin tiempo registrado.
+        </p>
+      )}
+
+      <section className="card overflow-hidden">
+        <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap gap-1">
+            {TABS.map((item) => (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id)}
+                className={`rounded-lg px-3 py-2 text-sm font-semibold transition ${
+                  tab === item.id ? 'bg-blue-50 text-blue-700' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800'
+                }`}
+              >
+                {item.label} <span className="ml-1 text-xs font-normal text-slate-400">{counts[item.id]}</span>
+              </button>
+            ))}
+          </div>
+          <div className="relative w-full sm:max-w-xs">
+            <Search size={17} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Buscar por incidencia o descripción..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-3 text-sm outline-none focus:border-blue-400 focus:bg-white"
+            />
+          </div>
+        </div>
+
+        <IssueTable
+          rows={visible}
+          siteUrl={report?.siteUrl}
+          onImpute={setImputing}
+          empty={
+            loading
+              ? 'Cargando…'
+              : tab === 'pending'
+                ? 'Todo lo que has tocado tiene horas imputadas.'
+                : tab === 'assigned'
+                  ? report?.assignedFailed
+                    ? 'Esta instancia no permitió consultar las asignadas.'
+                    : 'No tienes incidencias asignadas abiertas.'
+                  : 'Sin actividad para esa fecha.'
+          }
+        />
+      </section>
+
+      {imputing && (
+        <ImputeDialog
+          row={imputing}
+          date={date}
+          onClose={() => setImputing(null)}
+          onSaved={reload}
+        />
+      )}
+    </div>
+  )
+}
