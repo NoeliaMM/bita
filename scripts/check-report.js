@@ -11,7 +11,7 @@ import { createSettings, DEFAULT_HOURS, targetSecondsFor } from '../server/setti
 import { createTasks } from '../server/tasks.js'
 import { buildAssignments } from '../server/assignments.js'
 import { groupBySprint, statusTone } from '../src/lib/activityView.js'
-import { buildDailyReport, formatDuration, sumSeconds } from '../server/report.js'
+import { buildDailyReport, canImputeOn, formatDuration, sumSeconds } from '../server/report.js'
 import { suggestFromActivity, isActiveStatus, SUGGESTION_MAX_GAP_MINUTES } from '../server/suggestions.js'
 
 const results = []
@@ -1293,6 +1293,127 @@ await check('sin campo de analisis editado no se busca ningun hijo', async () =>
     const report = await buildDailyReport({ jira, date: DATE })
     assert.equal(parentQueries, 0, 'sin edicion de analisis no se consultan hijos')
     assert.equal(report.rows.length, 0)
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('un padre no se imputa, pero SOP si', async () => {
+  const containers = new Set(['HU', 'DT', 'Epic'])
+  assert.equal(canImputeOn('HU', { containers }), false, 'tipo contenedor aunque no tenga hijas')
+  assert.equal(canImputeOn('Epic', { containers }), false)
+  assert.equal(canImputeOn('SOP', { hasSubtasks: true, containers }), true, 'SOP es la excepcion')
+  assert.equal(canImputeOn('Desarrollo', { containers }), true)
+  assert.equal(canImputeOn('BUG', { hasSubtasks: true, containers }), false, 'BUG con hijas es padre')
+  assert.equal(canImputeOn('BUG', { hasSubtasks: false, containers }), true, 'BUG suelto si se imputa')
+  assert.equal(canImputeOn('HU Técnica', { hasSubtasks: true, containers }), false)
+  assert.equal(canImputeOn('Estructura Sprint', { hasSubtasks: true, containers }), false)
+
+  const HU = {
+    id: '1001',
+    key: 'FOR-1',
+    fields: { summary: 'HU', issuetype: { name: 'HU' }, status: { name: 'DOING', statusCategory: { key: 'indeterminate' } } },
+  }
+  const SOP = {
+    id: '2002',
+    key: 'FOR-2',
+    fields: { summary: 'SOP', issuetype: { name: 'SOP' }, status: { name: 'DOING', statusCategory: { key: 'indeterminate' } }, subtasks: [{ id: '9', key: 'FOR-9' }] },
+  }
+  const BUG_PARENT = {
+    id: '3003',
+    key: 'FOR-3',
+    fields: {
+      summary: 'BUG con hijas',
+      issuetype: { name: 'BUG' },
+      status: { name: 'DOING', statusCategory: { key: 'indeterminate' } },
+      subtasks: [{ id: '8', key: 'FOR-8' }],
+    },
+  }
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': (ctx) => (
+      ctx.body.jql.includes('statusCategory')
+        ? { status: 200, body: { issues: [] } }
+        : { status: 200, body: { issues: [HU, SOP, BUG_PARENT] } }
+    ),
+    'GET /worklogs': {
+      status: 200,
+      body: {
+        metadata: { count: 2 },
+        results: [
+          { issue: { id: 1001 }, author: { accountId: 'acc-me' }, timeSpentSeconds: 1800, startDate: DATE },
+          { issue: { id: 2002 }, author: { accountId: 'acc-me' }, timeSpentSeconds: 1800, startDate: DATE },
+          { issue: { id: 3003 }, author: { accountId: 'acc-me' }, timeSpentSeconds: 1800, startDate: DATE },
+        ],
+      },
+    },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const tempo = createTempoClient({ token: 'tt', baseUrl: stub.baseUrl })
+    const report = await buildDailyReport({
+      jira,
+      tempo,
+      date: DATE,
+      containerTypes: ['HU', 'DT', 'Epic', 'SOP'],
+    })
+    assert.equal(report.rows.find((row) => row.key === 'FOR-1').canImpute, false, 'la HU no se imputa')
+    assert.equal(report.rows.find((row) => row.key === 'FOR-2').canImpute, true, 'el SOP si')
+    assert.equal(
+      report.rows.find((row) => row.key === 'FOR-3').canImpute,
+      false,
+      'un BUG con subtareas tambien es padre',
+    )
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('/api/worklogs rechaza imputar en una tarea padre', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bita-'))
+  const ledger = createLedger(join(dir, 'ledger.json'))
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'GET /rest/api/3/issue/1001': { status: 200, body: { id: '1001', key: 'FOR-1', fields: { issuetype: { name: 'HU' } } } },
+    'GET /worklogs': { status: 200, body: { metadata: { count: 0 }, results: [] } },
+    'POST /worklogs': { status: 200, body: { tempoWorklogId: 9010 } },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const tempo = createTempoClient({ token: 't', baseUrl: stub.baseUrl })
+    const handler = createApiHandler({ services: { jira, tempo, ledger } })
+
+    const res = mockResponse()
+    await handler(mockRequest('POST', '/api/worklogs', { issueId: 1001, date: DATE, seconds: 1800 }), res)
+    assert.equal(res.statusCode, 409)
+    assert.match(JSON.parse(res.body).error, /padre/)
+    assert.equal(
+      stub.requests.some((request) => request.method === 'POST' && request.path === '/worklogs'),
+      false,
+      'no se escribe nada en Tempo',
+    )
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('/api/worklogs deja imputar en un SOP', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bita-'))
+  const ledger = createLedger(join(dir, 'ledger.json'))
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'GET /rest/api/3/issue/2002': { status: 200, body: { id: '2002', key: 'FOR-2', fields: { issuetype: { name: 'SOP' } } } },
+    'GET /worklogs': { status: 200, body: { metadata: { count: 0 }, results: [] } },
+    'POST /worklogs': { status: 200, body: { tempoWorklogId: 9011 } },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const tempo = createTempoClient({ token: 't', baseUrl: stub.baseUrl })
+    const handler = createApiHandler({ services: { jira, tempo, ledger } })
+
+    const res = mockResponse()
+    await handler(mockRequest('POST', '/api/worklogs', { issueId: 2002, date: DATE, seconds: 1800 }), res)
+    assert.equal(res.statusCode, 201)
   } finally {
     await stub.close()
   }

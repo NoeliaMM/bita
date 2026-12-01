@@ -6,7 +6,7 @@ const MAX_ERROR_BODY_CHARS = 300
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** Campos que el informe necesita de una incidencia. */
-const ISSUE_FIELDS = ['summary', 'status', 'issuetype', 'updated', 'assignee', 'parent', 'timeoriginalestimate', 'timeestimate']
+const ISSUE_FIELDS = ['summary', 'status', 'issuetype', 'updated', 'assignee', 'parent', 'subtasks', 'timeoriginalestimate', 'timeestimate']
 
 export function normalizeBaseUrl(value) {
   const raw = String(value ?? '').trim()
@@ -136,7 +136,7 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
   async function findTouchedIssues(date, accountId) {
     const jqlDate = date.replaceAll('-', '/')
     const user = String(accountId ?? '').trim()
-    const fields = await withSprint(['summary', 'status', 'issuetype', 'updated', 'creator', 'created', 'assignee', 'timeoriginalestimate', 'timeestimate'])
+    const fields = await withSprint(['summary', 'status', 'issuetype', 'updated', 'creator', 'created', 'assignee', 'subtasks', 'timeoriginalestimate', 'timeestimate'])
     const attempts = [
       {
         jql: `issue in updatedBy("${user}", "${jqlDate}") ORDER BY updated DESC`,
@@ -158,7 +158,7 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
     throw new Error(`Ninguna consulta JQL funciono:\n- ${errors.join('\n- ')}`)
   }
 
-  async function getIssue(idOrKey, fields = ['summary', 'status', 'issuetype', 'updated', 'timeoriginalestimate', 'timeestimate']) {
+  async function getIssue(idOrKey, fields = ['summary', 'status', 'issuetype', 'updated', 'subtasks', 'timeoriginalestimate', 'timeestimate']) {
     const params = new URLSearchParams({ fields: (await withSprint(fields)).join(',') })
     const result = await request(`/issue/${encodeURIComponent(idOrKey)}?${params.toString()}`)
     if (result.status !== 200) {
@@ -283,7 +283,7 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
    */
   async function findAssignedIssues() {
     const jql = 'assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC'
-    const fields = await withSprint(['summary', 'status', 'issuetype', 'updated', 'assignee', 'timeoriginalestimate', 'timeestimate'])
+    const fields = await withSprint(['summary', 'status', 'issuetype', 'updated', 'assignee', 'subtasks', 'timeoriginalestimate', 'timeestimate'])
     const result = await search(jql, { maxResults: 100, fields })
     if (!result.ok) {
       return { issues: [], jql, failed: true, message: result.message }

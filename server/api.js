@@ -6,7 +6,7 @@ import { createTempoClient } from './tempo.js'
 import { createLedger } from './ledger.js'
 import { createSettings, WEEKDAYS } from './settings.js'
 import { createTasks } from './tasks.js'
-import { buildDailyReport } from './report.js'
+import { buildDailyReport, canImputeOn, containerTypesFromEnv } from './report.js'
 import { buildMentions } from './mentions.js'
 import { buildAssignments } from './assignments.js'
 import { localDateString } from '../src/lib/dates.js'
@@ -333,6 +333,18 @@ export function createApiHandler({ loadReportImpl = loadReport, services = null 
         const { jira, tempo, ledger } = resolveServices()
         if (!tempo) {
           sendJson(res, 503, { error: 'Falta TEMPO_API_TOKEN en .env' })
+          return
+        }
+
+        // Un padre solo agrupa trabajo. Si la lectura del tipo falla, se deja
+        // pasar: es mejor no bloquear una imputacion legitima por un 404.
+        const issue = await jira.getIssue(issueId, ['issuetype', 'subtasks']).catch(() => null)
+        const issueType = issue?.fields?.issuetype?.name ?? ''
+        const hasSubtasks = Array.isArray(issue?.fields?.subtasks) && issue.fields.subtasks.length > 0
+        if (issue && !canImputeOn(issueType, { hasSubtasks, containers: containerTypesFromEnv() })) {
+          sendJson(res, 409, {
+            error: `"${issueType}" es una tarea padre: solo agrupa trabajo. Imputa en sus hijas.`,
+          })
           return
         }
 

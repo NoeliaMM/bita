@@ -29,6 +29,26 @@ export function formatDuration(seconds) {
  */
 export const DEFAULT_CONTAINER_TYPES = ['HU', 'DT', 'Epic']
 
+/**
+ * No se imputa en una tarea padre: solo agrupa trabajo. La excepcion es SOP,
+ * que en este flujo si lleva horas.
+ *
+ * "Padre" no es un tipo cerrado: en la instancia real lo son HU, BUG,
+ * HU Tecnica, DT, Estructura Sprint y Epic. La senal fiable es estructural
+ * (tiene subtareas); la lista de contenedores queda como respaldo para un
+ * padre que todavia no tiene hijas.
+ */
+export const IMPUTABLE_PARENT_TYPES = new Set(['sop'])
+
+export function canImputeOn(issueType, { hasSubtasks = false, containers = null } = {}) {
+  const name = String(issueType ?? '').trim().toLowerCase()
+  if (IMPUTABLE_PARENT_TYPES.has(name)) return true
+  if (hasSubtasks) return false
+  // El Set puede venir con la grafia original (HU) o normalizado (hu).
+  return ![...(containers ?? [])]
+    .some((type) => String(type ?? '').trim().toLowerCase() === name)
+}
+
 export const STATUS_ORDER = ['DOING', 'TO DO', 'BLOCKED', 'DONE']
 
 const ACTIVITY_CONCURRENCY = 4
@@ -166,6 +186,7 @@ const emptySuggestion = () => ({
 function toRow(issue, containers) {
   const status = issue.fields?.status
   const issueType = issue.fields?.issuetype?.name ?? ''
+  const hasSubtasks = Array.isArray(issue.fields?.subtasks) && issue.fields.subtasks.length > 0
   return {
     id: String(issue.id),
     key: issue.key,
@@ -174,6 +195,7 @@ function toRow(issue, containers) {
     statusCategory: status?.statusCategory?.key ?? '',
     issueType,
     isContainer: containers.has(issueType.toLowerCase()),
+    canImpute: canImputeOn(issueType, { hasSubtasks, containers }),
     assigneeId: issue.fields?.assignee?.accountId ?? '',
     assignee: issue.fields?.assignee?.displayName ?? '',
     touched: false,
@@ -314,6 +336,7 @@ export async function buildDailyReport({
           statusCategory: '',
           issueType: '',
           isContainer: false,
+          canImpute: true,
           touched: false,
           assigned: false,
           logged: false,

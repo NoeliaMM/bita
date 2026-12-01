@@ -21,6 +21,7 @@ Test runner: `npm run check:report` (node + assert, no dependencies).
 - **S13** — "añade otra pantalla donde aparezcan las tareas donde me mencionen, que esté escuchando y cuando entre alguna mencion nueva salte un aviso en la pantalla". Pantalla `/menciones`, sondeo cada 60 s desde el layout y aviso emergente; el filtro real es el nodo `mention` del ADF, no el texto del comentario.
 - **S14** — "debajo del icono de imputar tiempo, añade un tiempo sugerido segun las acciones que haya realizado en la tarea, tiempo entre cambios de transcion", corregido después con: "no me puedo basar en otras tareas, no tienen nada que ver. Quiero hacer una lectura mas real de los cmbios de estado por ejemplo". Regla: suma de los huecos entre los cambios propios del día en esa incidencia, cada hueco recortado a 45 min. Solo se lee la propia incidencia: nada de históricos ni de otras tareas. Si la incidencia es suya, sigue en `DOING` y el informe es de hoy, el último cambio queda abierto y se cuenta hasta ahora (recortado a la jornada del día). Sin cambios hoy no hay sugerencia. Es una pista de lectura, nunca un valor que se impute solo.
 - **S15** — "Me gusta la 4" (de una lista de ideas de productividad): lista local de pendientes que no son tickets, con casillas, fuera de Jira y de Tempo. Crear, marcar hecho, devolver a pendiente y borrar. Persistencia en `data/tasks.json`.
+- **S18** — "una tarea padre no me debe dejar imputar en ella, a menos que sea un SOP". `canImpute` por fila: falsa para tipos contenedor (`HU`, `DT`, `Epic`), con `SOP` como excepción. Si es falsa no hay botón de reloj, y la API rechaza la creación con `409`. Editar y borrar worklogs existentes sigue permitido.
 - **S17** — "analiza si existe alguna manera de vincular una edicion de la pestaña de Analisis Tecnico o Analisis Funcional de la tarea padre para que aparezca como tocada la tarea hija AF o AT". Si un contenedor tocado editó `Análisis Técnico` o `Análisis Funcional`, el hijo cuyo título empieza por `(AT ` o `(AF ` pasa a contar como tocado. Sin prefijo reconocible no se marca nada.
 - **S16** — "me gustaria añadir en algun lugar que la app me notifique cuando un compañero me ha asignado una tarea" + "en asignadas, clasifica por sprint... lo digo por tener prioridades". Campana y toast para asignaciones de las últimas 48 h (prefiltro `updated >= -2d` y verificación en el changelog), etiqueta `nueva` en la fila, y la pestaña Asignadas agrupada por sprint con el activo primero.
 
@@ -52,6 +53,7 @@ Test runner: `npm run check:report` (node + assert, no dependencies).
 | T22 | S15 | inline | done | `server/tasks.js`, rutas `/api/tasks`, pantalla `/pendientes` y `data/tasks.json` |
 | T23 | S16 | inline | done | `server/assignments.js`, `/api/assignments`, campana y toast en `AppLayout`, `nueva` y subtablas por sprint en Mi actividad |
 | T24 | S17 | inline | done | `editedFieldIds` en `getIssueActivity`, `findChildrenOfParents` y `linkParentAnalyses` en el informe |
+| T25 | S18 | inline | done | `canImputeOn` en el informe, guarda `409` en `POST /api/worklogs` y celda sin botón en la tabla |
 
 ## Log
 
@@ -220,3 +222,15 @@ Detalle observado al medir: había sugerencias de **menos de un minuto** que se 
 **L73 (usuario, literal)** — "cambia vía Análisis Tecnico por vía AT  y vía Análisis Fúncional por AF"
 
 **L74** — La etiqueta de la fila pasa a `vía AT de FOR-3495` y `vía AF de FOR-3495`. El nombre completo (`Análisis Técnico` / `Análisis Funcional`) se queda en el `detail`, que es el tooltip de la celda, para no perder la pista de qué campo fue. `43/43` y build correcto.
+
+**L75 (usuario, literal)** — "haz el panel lateral plegable"
+
+**L76** — Panel lateral plegable en escritorio: botón en la cabecera (junto al breadcrumb) que lo deja en una barra de 76 px con los iconos centrados, sus `title` y el contador de menciones convertido en punto. Se ocultan textos, etiquetas de sección, tarjeta inferior y versión. La preferencia se guarda en `localStorage` (`bita.sidebar.collapsed`) y el contenido acompaña con `lg:pl-[76px]`. En móvil no cambia nada: sigue siendo un cajón completo, ahí no hay ancho que ahorrar. Build correcto.
+
+**L77 — trampa**: `containerTypesFromEnv()` devuelve el Set con la grafía original (`HU`, `DT`, `Epic`), mientras el informe normaliza a minúsculas. La primera versión de `canImputeOn` comparaba en minúsculas contra el Set crudo y por eso la API dejaba imputar en una HU. El test lo cazó (`201 !== 409`). Ahora la comparación normaliza ambos lados.
+
+**L78** — Implementación en tres capas: `canImpute` por fila en el informe, guarda en `POST /api/worklogs` (lee el `issuetype` de la incidencia; si esa lectura falla, deja pasar para no bloquear una imputación legítima) y celda sin botón en la tabla. La regla solo bloquea **crear**: editar o borrar worklogs existentes sigue abierto, para poder arreglar un registro antiguo. `46/46` y build correcto. En los días probados no hay ningún padre visible (los contenedores solo aparecen si ya tienen horas), así que el efecto se verá la primera vez que una HU con tiempo quede en el listado.
+
+**L79 (usuario, literal)** — "sigue dejandome imputar en tareas padres diferentes a soporte"
+
+**L80 — la regla estaba mal definida, no mal implementada**. Con datos reales, los tipos que actúan como padre son `HU` (12), **`BUG` (7)**, `HU Técnica` (1), `DT` (1), `Estructura Sprint` (1) y `Epic` (1). La lista de contenedores (`HU`, `DT`, `Epic`) dejaba fuera `BUG`, `HU Técnica` y `Estructura Sprint`. Se cambia el criterio a **estructural**: es padre toda incidencia con `fields.subtasks` no vacío, y la lista de contenedores queda como respaldo para un padre que aún no tiene hijas. `SOP` sigue exento. Real del 01/12: 4 filas bloqueadas, todas `BUG` con subtareas (FOR-3411, FOR-3535, FOR-3505, FOR-3127). `46/46` y build correcto.

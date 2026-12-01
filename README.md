@@ -74,6 +74,8 @@ La celda se recorta por ancho; el **tooltip** añade el recorrido de estados: `1
 
 En **Mi actividad**, la columna **HOY** es el botón. Sin tiempo muestra un reloj naranja; con tiempo, la duración subrayada. Al pulsarla se abre el diálogo con lo registrado ese día.
 
+En una **tarea padre** no hay reloj: solo agrupa trabajo. Se considera padre cualquier incidencia **con subtareas**, más los tipos contenedor aunque aún no las tengan (`HU`, `DT`, `Epic`); por eso también caen aquí los `BUG` y las `HU Técnica` con hijas. La celda muestra el tiempo sin dejar tocarlo y la API rechaza la escritura con `409`. La excepción es **`SOP`**, que sí lleva horas.
+
 Debajo del reloj aparece a veces un **tiempo sugerido** (`~20m`): la suma de los huecos entre tus propios cambios en esa incidencia ese día, recortando cada hueco a **45 minutos** para no contar tiempo muerto entre tarea y tarea. El tooltip muestra la línea temporal exacta (`12:00→12:20 (20m)`), así que siempre puedes ver de dónde sale el número.
 
 Si la incidencia **es tuya**, sigue en `DOING` y el informe es del día de hoy, el último cambio queda abierto y se cuenta **hasta el momento de mirar**: una tarea en `DOING` desde las 08:19 lleva casi dos horas. La ventana abierta se corta en la jornada configurada del día.

@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
-import { AtSign, Bell, ListChecks, Menu, X } from 'lucide-react'
+import { AtSign, Bell, ListChecks, Menu, PanelLeftClose, PanelLeftOpen, X } from 'lucide-react'
 import Sidebar from './Sidebar'
 import { useMentionsContext } from '../lib/MentionsProvider'
+
+const SIDEBAR_KEY = 'bita.sidebar.collapsed'
 
 const TITLES = {
   '/': 'Mi actividad',
@@ -13,10 +15,25 @@ const TITLES = {
 
 export default function AppLayout() {
   const [menuOpen, setMenuOpen] = useState(false)
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
   const [toast, setToast] = useState(null)
   const { pathname } = useLocation()
   const { unread, fresh, assignments, freshAssignments } = useMentionsContext()
   const alerts = unread + (assignments?.length ?? 0)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_KEY, collapsed ? '1' : '0')
+    } catch {
+      // Sin localStorage la preferencia dura lo que dure la sesión.
+    }
+  }, [collapsed])
 
   useEffect(() => {
     if (freshAssignments.length > 0) {
@@ -32,11 +49,19 @@ export default function AppLayout() {
 
   return (
     <div className="min-h-screen bg-[#f7f8fc]">
-      <Sidebar open={menuOpen} onClose={() => setMenuOpen(false)} mentionsUnread={unread} />
-      <div className="lg:pl-64">
+      <Sidebar open={menuOpen} onClose={() => setMenuOpen(false)} mentionsUnread={unread} collapsed={collapsed} />
+      <div className={`transition-[padding] duration-200 ${collapsed ? 'lg:pl-[76px]' : 'lg:pl-64'}`}>
         <header className="sticky top-0 z-20 flex h-[72px] items-center justify-between border-b border-slate-200/80 bg-white/90 px-5 backdrop-blur md:px-8">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
             <button onClick={() => setMenuOpen(true)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:hidden"><Menu size={20}/></button>
+            <button
+              onClick={() => setCollapsed((value) => !value)}
+              aria-label={collapsed ? 'Desplegar el menú' : 'Plegar el menú'}
+              title={collapsed ? 'Desplegar el menú' : 'Plegar el menú'}
+              className="hidden rounded-lg p-2 text-slate-500 transition hover:bg-slate-100 lg:inline-flex"
+            >
+              {collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+            </button>
             <div className="text-sm text-slate-400">Bita <span className="mx-2">/</span><span className="font-medium text-slate-700">{TITLES[pathname] ?? 'Mi actividad'}</span></div>
           </div>
           <div className="flex items-center gap-3">

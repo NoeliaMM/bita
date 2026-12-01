@@ -122,6 +122,14 @@ function IssueTable({ rows, siteUrl, empty, onImpute, assignmentsByKey }) {
                 )}
               </td>
               <td className="px-4 py-3">
+                {row.canImpute === false ? (
+                  <div
+                    className="px-1 py-1 font-semibold text-slate-400"
+                    title={`${row.issueType || 'Las tareas padre'} solo agrupa trabajo: no se imputa en ella.`}
+                  >
+                    {row.mySeconds ? formatDuration(row.mySeconds) : '—'}
+                  </div>
+                ) : (
                 <div className="flex flex-col items-start gap-0.5">
                   <button
                     onClick={() => onImpute?.(row)}
@@ -146,6 +154,7 @@ function IssueTable({ rows, siteUrl, empty, onImpute, assignmentsByKey }) {
                     </span>
                   )}
                 </div>
+                )}
               </td>
               <td className="truncate px-4 py-3 text-slate-500" title="Tiempo acumulado en la incidencia hasta esta fecha">
                 {row.totalSeconds ? formatDuration(row.totalSeconds) : '—'}
