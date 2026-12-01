@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 const SEEN_KEY = 'bita.mentions.seen.v2'
-const POLL_MS = 15 * 60 * 1000
+const POLL_MS = 60 * 1000
 const MAX_SEEN = 500
 
 function readSeen() {
@@ -49,6 +49,18 @@ export function mergeMentions(previous, incoming) {
     }
     return item
   })
+}
+
+/**
+ * Que es nuevo respecto a lo ya notificado. El primer sondeo de la sesion no
+ * anuncia nada: solo siembra, para no escupir toasts con avisos antiguos al
+ * abrir la app.
+ */
+export function pickFresh(previous, incoming, { first = false } = {}) {
+  const list = Array.isArray(incoming) ? incoming : []
+  const fresh = first ? [] : list.filter((item) => !previous.has(item.id))
+  for (const item of list) previous.add(item.id)
+  return fresh
 }
 
 /** Mismo truco que las menciones: identidad estable mientras no cambie nada. */
@@ -115,8 +127,7 @@ export function useMentions({ intervalMs = POLL_MS, enabled = true } = {}) {
         seenRef.current = readSeen() ?? new Set()
       }
 
-      const fresh = first ? [] : incoming.filter((item) => !notifiedRef.current.has(item.id))
-      for (const item of incoming) notifiedRef.current.add(item.id)
+      const fresh = pickFresh(notifiedRef.current, incoming, { first })
       const unreadIds = ids.filter((id) => !seenRef.current.has(id))
 
       mentionsPatch = (current) => ({
@@ -132,8 +143,7 @@ export function useMentions({ intervalMs = POLL_MS, enabled = true } = {}) {
     let assignmentsPatch = {}
     if (assignmentsResult.status === 'fulfilled') {
       const incoming = assignmentsResult.value.assignments ?? []
-      const fresh = first ? [] : incoming.filter((item) => !notifiedAssignmentsRef.current.has(item.id))
-      for (const item of incoming) notifiedAssignmentsRef.current.add(item.id)
+      const fresh = pickFresh(notifiedAssignmentsRef.current, incoming, { first })
       assignmentsPatch = (current) => ({
         assignments: mergeAssignments(current.assignments, incoming),
         freshAssignments: fresh,
@@ -157,7 +167,19 @@ export function useMentions({ intervalMs = POLL_MS, enabled = true } = {}) {
     if (!enabled) return undefined
     load()
     const timer = setInterval(() => load(), intervalMs)
-    return () => clearInterval(timer)
+    // Al volver a la pestaña se comprueba ya, sin esperar al siguiente ciclo.
+    const onVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') load()
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisible)
+    }
+    return () => {
+      clearInterval(timer)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisible)
+      }
+    }
   }, [enabled, intervalMs, load])
 
   const markAllRead = useCallback(() => {

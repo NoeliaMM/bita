@@ -8,6 +8,8 @@ async function request(url, options) {
   return data
 }
 
+const TARGET_KEY = 'bita.notes.target'
+
 const pad = (value) => String(value).padStart(2, '0')
 const clockOf = (iso) => {
   const date = new Date(iso)
@@ -46,8 +48,24 @@ function groupNotes(notes) {
 export default function Anotaciones() {
   const [notes, setNotes] = useState(null)
   const [text, setText] = useState('')
+  // Incidencia activa: se pone una vez y las siguientes notas van solas.
+  const [target, setTarget] = useState(() => {
+    try {
+      return localStorage.getItem(TARGET_KEY) ?? ''
+    } catch {
+      return ''
+    }
+  })
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(TARGET_KEY, target)
+    } catch {
+      // Sin localStorage la incidencia activa dura lo que dure la sesión.
+    }
+  }, [target])
 
   useEffect(() => {
     let alive = true
@@ -85,9 +103,11 @@ export default function Anotaciones() {
       const data = await request('/api/notes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: value }),
+        body: JSON.stringify({ text: value, issueKey: target }),
       })
       setNotes((current) => [...(current ?? []), data.note])
+      // Si la nota traia su propia clave, pasa a ser la activa.
+      if (data.note.issueKey) setTarget(data.note.issueKey)
       setText('')
     })
   }
@@ -100,6 +120,10 @@ export default function Anotaciones() {
   }
 
   const groups = useMemo(() => groupNotes(notes ?? []), [notes])
+  const keys = useMemo(() => {
+    const known = groups.map((group) => group.key).filter(Boolean)
+    return target && !known.includes(target) ? [target, ...known] : known
+  }, [groups, target])
   const empty = notes !== null && notes.length === 0
 
   return (
@@ -132,12 +156,28 @@ export default function Anotaciones() {
         </div>
       )}
 
-      <form onSubmit={add} className="card flex flex-col gap-2 p-3 sm:flex-row">
+      <form onSubmit={add} className="card flex flex-col gap-2 p-3 sm:flex-row sm:items-center">
+        <label className="flex shrink-0 items-center gap-2 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">
+          Para
+          <select
+            value={target}
+            onChange={(event) => setTarget(event.target.value)}
+            aria-label="Incidencia activa"
+            className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-sm font-semibold normal-case tracking-normal text-slate-700 outline-none focus:border-blue-400"
+          >
+            <option value="">Sin incidencia</option>
+            {keys.map((key) => (
+              <option key={key} value={key}>{key}</option>
+            ))}
+          </select>
+        </label>
         <input
           value={text}
           onChange={(event) => setText(event.target.value)}
           maxLength={500}
-          placeholder="FOR-1234: el botón no responde — o cualquier nota suelta"
+          placeholder={target
+            ? `Anotación para ${target}…`
+            : 'el botón no responde — o empieza por FOR-1234: para fijarla'}
           aria-label="Nueva anotación"
           className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-400"
         />
@@ -150,7 +190,7 @@ export default function Anotaciones() {
       </form>
 
       <p className="text-xs text-slate-400">
-        Si empiezas por una clave (`FOR-1234:`) la nota va a ese grupo; el grupo con la anotación más reciente queda arriba.
+        La incidencia activa se queda puesta: no hace falta repetir la clave. Si escribes otra al principio (`FOR-1234:`) esa manda y pasa a ser la activa. El grupo con la anotación más reciente queda arriba.
       </p>
 
       {notes === null && (
@@ -169,17 +209,34 @@ export default function Anotaciones() {
 
       {groups.map((group) => (
         <section key={group.key || 'sin-incidencia'} className="card overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-5 py-2.5">
-            {group.key ? (
-              <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700 ring-1 ring-blue-200">
-                {group.key}
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-600">
-                <NotebookPen size={15} className="text-slate-400" /> Sin incidencia
-              </span>
-            )}
-            <span className="text-xs text-slate-400">
+          <div
+            className={`flex items-center justify-between gap-3 border-b border-l-4 border-slate-100 bg-slate-50/70 px-4 py-2.5 ${
+              target === group.key ? 'border-l-blue-500' : 'border-l-transparent'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => setTarget(group.key)}
+              title={group.key
+                ? `Añadir las siguientes anotaciones a ${group.key}`
+                : 'Dejar de asociar a una incidencia'}
+              className={`inline-flex min-w-0 items-center gap-2 text-sm font-semibold transition ${
+                target === group.key ? 'text-blue-700' : 'text-slate-800 hover:text-blue-700'
+              }`}
+            >
+              {group.key ? (
+                <span className="truncate tracking-tight">{group.key}</span>
+              ) : (
+                <>
+                  <NotebookPen size={15} className="shrink-0 text-slate-400" />
+                  <span className="truncate">Sin incidencia</span>
+                </>
+              )}
+              {target === group.key && (
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500" aria-hidden="true" />
+              )}
+            </button>
+            <span className="shrink-0 text-xs tabular-nums text-slate-400">
               {group.items.length} {group.items.length === 1 ? 'anotación' : 'anotaciones'}
             </span>
           </div>

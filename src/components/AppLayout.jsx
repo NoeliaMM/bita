@@ -47,12 +47,16 @@ export default function AppLayout() {
       setToast({ kind: 'assignment', count: freshAssignments.length, item: freshAssignments[0] })
     } else if (fresh.length > 0) {
       setToast({ kind: 'mention', count: fresh.length, item: fresh[0] })
-    } else {
-      return undefined
     }
+  }, [fresh, freshAssignments])
+
+  // El temporizador vive pegado al aviso, no al sondeo: antes lo cancelaba el
+  // siguiente ciclo y el toast podia quedarse en pantalla para siempre.
+  useEffect(() => {
+    if (!toast) return undefined
     const timer = setTimeout(() => setToast(null), 12000)
     return () => clearTimeout(timer)
-  }, [fresh, freshAssignments])
+  }, [toast])
 
   return (
     <div className="min-h-screen bg-[#f7f8fc]">

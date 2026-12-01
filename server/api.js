@@ -94,7 +94,7 @@ export function createApiHandler({ loadReportImpl = loadReport, services = null 
   // and every write invalidates it.
   const reportCache = new Map()
   const REPORT_CACHE_MS = 60_000
-  const MENTIONS_CACHE_MS = 15_000
+  const MENTIONS_CACHE_MS = 60_000
 
   const resolveServices = () => {
     if (services) return services
@@ -236,7 +236,7 @@ export function createApiHandler({ loadReportImpl = loadReport, services = null 
         const payload = await readJson(req)
         const { notes } = resolveServices()
         try {
-          sendJson(res, 201, { note: notes.add(payload?.text) })
+          sendJson(res, 201, { note: notes.add(payload?.text, payload?.issueKey) })
         } catch (error) {
           sendJson(res, 400, { error: error.message })
         }

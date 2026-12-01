@@ -9,9 +9,10 @@ import { createLedger } from '../server/ledger.js'
 import { createApiHandler } from '../server/api.js'
 import { createSettings, DEFAULT_HOURS, targetSecondsFor } from '../server/settings.js'
 import { createTasks } from '../server/tasks.js'
-import { createNotes, parseNote } from '../server/notes.js'
+import { createNotes, normalizeKey, parseNote } from '../server/notes.js'
 import { buildAssignments } from '../server/assignments.js'
 import { groupBySprint, statusTone } from '../src/lib/activityView.js'
+import { pickFresh } from '../src/lib/useMentions.js'
 import { buildDailyReport, canImputeOn, formatDuration, sumSeconds } from '../server/report.js'
 import { suggestFromActivity, suggestFromTimeline, isActiveStatus, SUGGESTION_MAX_GAP_MINUTES } from '../server/suggestions.js'
 
@@ -1523,6 +1524,33 @@ await check('una anotacion puede llevar la clave de la incidencia', async () => 
   assert.deepEqual(parseNote('revisar el listado'), { issueKey: '', text: 'revisar el listado' })
   assert.deepEqual(parseNote('FOR-1234'), { issueKey: '', text: 'FOR-1234' }, 'sin texto detras no es clave')
   assert.equal(parseNote('   '), null)
+
+  assert.equal(normalizeKey('for-1234'), 'FOR-1234')
+  assert.equal(normalizeKey('no-es-clave'), '')
+  assert.equal(normalizeKey(''), '')
+})
+
+await check('la incidencia activa evita repetir la clave', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bita-'))
+  const file = join(dir, 'notes.json')
+  const notes = createNotes(file)
+
+  const inherited = notes.add('el boton no responde', 'for-3536')
+  assert.equal(inherited.issueKey, 'FOR-3536', 'la clave activa se aplica sola')
+  assert.equal(inherited.text, 'el boton no responde')
+
+  const explicit = notes.add('FOR-1111: otra cosa', 'FOR-3536')
+  assert.equal(explicit.issueKey, 'FOR-1111', 'la clave escrita manda sobre la activa')
+  assert.equal(explicit.text, 'otra cosa')
+
+  const loose = notes.add('nota suelta', 'no-es-clave')
+  assert.equal(loose.issueKey, '', 'una clave invalida no se guarda')
+
+  const handler = createApiHandler({ services: { notes } })
+  const created = mockResponse()
+  await handler(mockRequest('POST', '/api/notes', { text: 'desde la api', issueKey: 'for-999' }), created)
+  assert.equal(created.statusCode, 201)
+  assert.equal(JSON.parse(created.body).note.issueKey, 'FOR-999')
 })
 
 await check('las anotaciones se crean, se editan y se borran', async () => {
@@ -1590,6 +1618,25 @@ await check('exporta las anotaciones a un .docx valido', async () => {
   assert.match(xml, /Sin incidencia/, 'las notas sin clave van a su propio grupo')
   assert.match(xml, />1\. */, 'las entradas van numeradas')
   assert.doesNotMatch(xml, /\d{2}\/\d{2}\/\d{4}/, 'el documento no lleva fecha')
+})
+
+await check('solo se avisa de lo que no se habia visto', async () => {
+  const seen = new Set()
+
+  assert.deepEqual(
+    pickFresh(seen, [{ id: 'a' }, { id: 'b' }], { first: true }),
+    [],
+    'el primer sondeo siembra sin disparar avisos',
+  )
+  assert.deepEqual([...seen], ['a', 'b'])
+
+  assert.deepEqual(pickFresh(seen, [{ id: 'a' }, { id: 'b' }]), [], 'lo ya visto no repite')
+  assert.deepEqual(
+    pickFresh(seen, [{ id: 'a' }, { id: 'b' }, { id: 'c' }]),
+    [{ id: 'c' }],
+    'solo el que acaba de llegar',
+  )
+  assert.deepEqual(pickFresh(seen, []), [])
 })
 
 const failed = results.filter((result) => !result.ok)

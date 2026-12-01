@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 export const MAX_NOTE_TEXT = 500
+const KEY_PATTERN = /^[A-Z][A-Z0-9]*-\d+$/
 const MAX_NOTES = 2000
 
 export function normalizeNoteText(value) {
@@ -25,6 +26,12 @@ export function parseNote(value) {
     if (rest) return { issueKey: match[1].toUpperCase(), text: rest }
   }
   return { issueKey: '', text }
+}
+
+/** normaliza una clave suelta: FOR-1234 -> FOR-1234, basura -> ''. */
+export function normalizeKey(value) {
+  const key = String(value ?? '').trim().toUpperCase()
+  return KEY_PATTERN.test(key) ? key : ''
 }
 
 function normalizeNote(raw) {
@@ -64,7 +71,7 @@ export function createNotes(file = process.env.BITA_NOTES || resolve(ROOT, 'data
     list() {
       return read()
     },
-    add(value) {
+    add(value, defaultKey = '') {
       const notes = read()
       const parsed = parseNote(value)
       if (!parsed) throw new Error('La anotacion no puede estar vacia')
@@ -72,7 +79,7 @@ export function createNotes(file = process.env.BITA_NOTES || resolve(ROOT, 'data
       const note = {
         id: randomUUID(),
         text: parsed.text,
-        issueKey: parsed.issueKey,
+        issueKey: parsed.issueKey || normalizeKey(defaultKey),
         createdAt: new Date().toISOString(),
       }
       notes.push(note)

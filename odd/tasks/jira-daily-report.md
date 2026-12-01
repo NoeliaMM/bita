@@ -262,3 +262,15 @@ Detalle observado al medir: había sugerencias de **menos de un minuto** que se 
 **L91 (usuario, literal)** — "no hace falta la fecha en el word, saca una lista enumerada"
 
 **L92** — El Word pierde la fecha (y la hora) y pasa a una **lista numerada por grupo**: `FOR-3536` → `1.`, `2.`… La numeración se escribe en el texto en vez de usar `numbering.xml` de OOXML: se copia y pega igual de bien y no añade otra parte al paquete. El subtítulo queda en «N anotaciones». Verificado sobre el `.docx` real: sin fecha y con la numeración empezando en 1 en cada grupo. `51/51` y build correcto.
+
+**L93 (usuario, literal)** — "creo que no me están saltando las notificaciones/toasts cuando me mencionan o me asignan tareas"
+
+**L94** — No había fallo de datos: `/api/mentions` y `/api/assignments` respondían 200 con 4 y 2 avisos. El problema era de **cadencia**: el sondeo era de 15 minutos y solo anuncia lo que aparece con la app abierta, así que en la práctica nunca coincidía. Además el temporizador del toast colgaba del efecto que dependía de `fresh`, y el siguiente sondeo lo cancelaba: un aviso podía quedarse en pantalla para siempre. Cambios: sondeo a **60 s**, caché del servidor alineada a 60 s, `visibilitychange` refresca al volver a la pestaña, y el temporizador del toast ahora depende del propio toast. Se extrae `pickFresh` (pura y con test) para dejar probado que el primer sondeo siembra sin avisar y que solo se anuncia lo nuevo. `52/52` y build correcto.
+
+**L95 (usuario, literal)** — "seria posible no tener que estar metiendo FOR-XXX cada vez que registro algo?"
+
+**L96** — Incidencia activa en Anotaciones: selector *Para* en el propio formulario, recordado en `localStorage` (`bita.notes.target`). La nota se envía con `issueKey` de respaldo y el servidor la aplica solo si el texto no trae su propia clave (`parsed.issueKey || normalizeKey(defaultKey)`). Si el texto trae otra clave, manda y pasa a ser la activa. La etiqueta de cada grupo es un botón que fija la incidencia, y la activa se marca en azul. `normalizeKey` rechaza lo que no tiene forma de clave. `53/53` y build correcto.
+
+**L97 (usuario, literal)** — "dale otro aspecto al badge de FOR-XXX es demasiado tosco o quita el badge y marca como un panel"
+
+**L98** — La clave deja de ser una píldora (fondo azul, texto 11 px en negrita y anillo) y pasa a ser **cabecera de panel**: texto semibold `slate-800`, barra izquierda de 4 px que solo se enciende cuando esa incidencia es la activa, punto azul junto a la clave activa y contador a la derecha en `tabular-nums`. Sigue siendo un botón que fija la incidencia activa. Razón: una píldora compite con el contenido y se lee como un aviso; una cabecera identifica la sección. Build correcto.

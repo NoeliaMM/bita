@@ -98,13 +98,13 @@ Las demás filas pueden no mostrar nada, y es normal: si imputas en bloque (cinc
 
 La pantalla **Radar** lista los comentarios de Jira de los últimos 14 días donde te nombran de verdad. Arriba aparecen además las asignaciones de las últimas 48 horas, con quién te las pasó y un enlace directo a **Mi actividad → Asignadas**. No se fía de una búsqueda de texto: descarga cada comentario y comprueba que el nodo `mention` del ADF apunta a tu `accountId`. Un comentario tuyo no cuenta.
 
-Se revisa **cada 15 minutos** en segundo plano, desde cualquier pantalla. Cuando entra una mención nueva aparece un aviso abajo a la derecha y un contador rojo en la campana y en el menú lateral.
+Se revisa **cada minuto** en segundo plano, desde cualquier pantalla, y también al volver a la pestaña. Cuando entra una mención nueva aparece un aviso abajo a la derecha y un contador rojo en la campana y en el menú lateral.
 
 La lista **no se reemplaza** al actualizar: se fusiona por id y solo se montan las filas nuevas, que aparecen arriba. El sondeo vive en un único proveedor (`MentionsProvider`), así que la cabecera y la pantalla comparten estado y no hay peticiones duplicadas.
 
 El estado de lectura se guarda en `localStorage` (`bita.mentions.seen.v2`) y **solo cambia cuando pulsas Marcar leídas**. Las pendientes llevan un punto azul, la etiqueta "nueva" y un fondo tenue; al marcarlas, la fila parpadea en verde y el contador desaparece.
 
-El estado de lectura empieza **vacío**: todo lo que no hayas marcado aparece como nuevo. Lo que sí se siembra al arrancar es el aviso emergente, para no disparar toasts con menciones antiguas al abrir la app.
+El estado de lectura empieza **vacío**: todo lo que no hayas marcado aparece como nuevo. El primer chequeo de cada sesión **no dispara avisos emergentes**, solo siembra: al abrir la app verás el contador de la campana, no una lluvia de toasts por menciones antiguas. El aviso salta con lo que llega mientras trabajas.
 
 ### Asignaciones
 
@@ -124,7 +124,9 @@ Vive fuera de Jira a propósito: si algo necesita seguimiento serio, es una inci
 
 La pantalla **Anotaciones** es un cuaderno de campo: apuntas rápido lo que ves mientras pruebas y sigues. No se marca ni se cierra, se acumula.
 
-Si la nota empieza por una clave (`FOR-1234: el botón no responde`), se asocia a esa incidencia y la lista se **agrupa por tarea**, para poder llevar varios QA a la vez sin mezclar hallazgos. El grupo con la anotación más reciente queda arriba y *Sin incidencia* al final.
+Hay una **incidencia activa** en el selector *Para*: se elige una vez y las siguientes notas van ahí sin repetir la clave. Se recuerda entre sesiones, y pulsar la etiqueta de un grupo también la fija. Si escribes otra clave al principio (`FOR-1234:`), esa manda y pasa a ser la activa.
+
+La lista se **agrupa por tarea**, para poder llevar varios QA a la vez sin mezclar hallazgos. El grupo con la anotación más reciente queda arriba y *Sin incidencia* al final.
 
 **Descargar Word** genera un `.docx` con una **lista numerada** por tarea, en orden de escritura y sin fechas: título, grupo por incidencia y las anotaciones numeradas desde 1 en cada grupo.
 
