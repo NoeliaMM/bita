@@ -12,7 +12,8 @@ export default function App() {
       <Routes>
         <Route element={<AppLayout/>}>
           <Route index element={<Activity/>}/>
-          <Route path="/menciones" element={<Mentions/>}/>
+          <Route path="/radar" element={<Mentions/>}/>
+          <Route path="/menciones" element={<Navigate to="/radar" replace/>}/>
           <Route path="/pendientes" element={<Pendientes/>}/>
           <Route path="/configuracion" element={<Settings/>}/>
           <Route path="*" element={<Navigate to="/" replace/>}/>

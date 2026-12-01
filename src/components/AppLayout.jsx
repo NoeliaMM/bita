@@ -8,7 +8,8 @@ const SIDEBAR_KEY = 'bita.sidebar.collapsed'
 
 const TITLES = {
   '/': 'Mi actividad',
-  '/menciones': 'Menciones',
+  '/radar': 'Radar',
+  '/menciones': 'Radar',
   '/pendientes': 'Pendientes',
   '/configuracion': 'Configuración',
 }
@@ -25,7 +26,12 @@ export default function AppLayout() {
   const [toast, setToast] = useState(null)
   const { pathname } = useLocation()
   const { unread, fresh, assignments, freshAssignments } = useMentionsContext()
-  const alerts = unread + (assignments?.length ?? 0)
+  const recentAssignments = assignments?.length ?? 0
+  const alerts = unread + recentAssignments
+  const alertsLabel = [
+    unread > 0 ? `${unread} ${unread === 1 ? 'mención pendiente' : 'menciones pendientes'}` : '',
+    recentAssignments > 0 ? `${recentAssignments} ${recentAssignments === 1 ? 'asignación reciente' : 'asignaciones recientes'}` : '',
+  ].filter(Boolean).join(' · ') || 'Avisos'
 
   useEffect(() => {
     try {
@@ -66,10 +72,10 @@ export default function AppLayout() {
           </div>
           <div className="flex items-center gap-3">
             <Link
-              to="/menciones"
+              to="/radar"
               className="relative rounded-xl border border-slate-200 p-2.5 text-slate-500 hover:bg-slate-50"
-              aria-label={alerts > 0 ? `${alerts} avisos` : 'Avisos'}
-              title={alerts > 0 ? `${alerts} avisos` : 'Avisos'}
+              aria-label={alertsLabel}
+              title={alertsLabel}
             >
               <Bell size={17} />
               {alerts > 0 && (
@@ -103,7 +109,7 @@ export default function AppLayout() {
               </p>
               <div className="mt-3 flex gap-2">
                 <Link
-                  to={toast.kind === 'assignment' ? '/?tab=asignadas' : '/menciones'}
+                  to={toast.kind === 'assignment' ? '/?tab=asignadas' : '/radar'}
                   onClick={() => setToast(null)}
                   className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
                 >

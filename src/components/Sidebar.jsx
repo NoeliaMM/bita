@@ -1,9 +1,9 @@
 import { NavLink } from 'react-router-dom'
-import { Activity, AtSign, CalendarDays, ListChecks, Settings, Timer, X } from 'lucide-react'
+import { Activity, CalendarDays, ListChecks, Radar, Settings, Timer, X } from 'lucide-react'
 
 const links = [
   { to: '/', label: 'Mi actividad', icon: Activity, end: true },
-  { to: '/menciones', label: 'Menciones', icon: AtSign, badge: true },
+  { to: '/radar', label: 'Radar', icon: Radar, badge: true },
   { to: '/pendientes', label: 'Pendientes', icon: ListChecks },
 ]
 

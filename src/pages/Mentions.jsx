@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { AlertTriangle, AtSign, CheckCheck, RefreshCw } from 'lucide-react'
+import { AlertTriangle, AtSign, CheckCheck, ListChecks, RefreshCw } from 'lucide-react'
 import { STATUS_TONE, statusTone } from '../lib/activityView'
 import { useMentionsContext } from '../lib/MentionsProvider'
 
@@ -52,7 +52,7 @@ const MentionRow = memo(function MentionRow({ mention, unread, flash }) {
 })
 
 export default function Mentions() {
-  const { mentions, initial, refreshing, error, unread, unreadIds, refresh, markAllRead } = useMentionsContext()
+  const { mentions, initial, refreshing, error, unread, unreadIds, refresh, markAllRead, assignments } = useMentionsContext()
   const [flashIds, setFlashIds] = useState(() => new Set())
   const [celebrating, setCelebrating] = useState(false)
   const timers = useRef([])
@@ -72,7 +72,7 @@ export default function Mentions() {
     <div className="space-y-6">
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight text-slate-900">Menciones</h1>
+          <h1 className="text-3xl font-bold tracking-tight text-slate-900">Radar</h1>
           <p className="mt-2 text-sm text-slate-500">
             Comentarios de Jira donde te nombran. Se revisan automáticamente cada 15 minutos.
           </p>
@@ -123,6 +123,23 @@ export default function Mentions() {
           : `${mentions.length} ${mentions.length === 1 ? 'mención' : 'menciones'} en los últimos 14 días`}
         {unread > 0 && <span className="ml-2 font-semibold text-blue-600">{unread} sin leer</span>}
       </p>
+
+      {(assignments?.length ?? 0) > 0 && (
+        <Link
+          to="/?tab=asignadas"
+          className="flex items-center gap-3 rounded-xl border border-blue-200 bg-blue-50/60 px-4 py-3 text-sm text-blue-800 transition hover:bg-blue-50"
+        >
+          <ListChecks size={16} className="shrink-0" />
+          <span className="min-w-0 flex-1">
+            <strong>{assignments.length}</strong>{' '}
+            {assignments.length === 1 ? 'tarea asignada' : 'tareas asignadas'} por un compañero en las últimas 48 horas.
+            <span className="mt-0.5 block truncate text-xs text-blue-600/80">
+              {assignments.map((item) => `${item.key} · ${item.by?.displayName || 'sin nombre'}`).join('  ·  ')}
+            </span>
+          </span>
+          <span className="shrink-0 font-semibold">Ver</span>
+        </Link>
+      )}
 
       <section className="card divide-y divide-slate-100 overflow-hidden">
         {mentions.map((mention) => (

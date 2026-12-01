@@ -234,3 +234,11 @@ Detalle observado al medir: había sugerencias de **menos de un minuto** que se 
 **L79 (usuario, literal)** — "sigue dejandome imputar en tareas padres diferentes a soporte"
 
 **L80 — la regla estaba mal definida, no mal implementada**. Con datos reales, los tipos que actúan como padre son `HU` (12), **`BUG` (7)**, `HU Técnica` (1), `DT` (1), `Estructura Sprint` (1) y `Epic` (1). La lista de contenedores (`HU`, `DT`, `Epic`) dejaba fuera `BUG`, `HU Técnica` y `Estructura Sprint`. Se cambia el criterio a **estructural**: es padre toda incidencia con `fields.subtasks` no vacío, y la lista de contenedores queda como respaldo para un padre que aún no tiene hijas. `SOP` sigue exento. Real del 01/12: 4 filas bloqueadas, todas `BUG` con subtareas (FOR-3411, FOR-3535, FOR-3505, FOR-3127). `46/46` y build correcto.
+
+**L81 (usuario, literal)** — "revisa porque me sale un aviso en la campanita , pero no tengo mensajes pendientes, no recuerdo si miraba algo mas"
+
+**L82** — No era un fallo de conteo: la campana suma menciones pendientes **y** asignaciones de las últimas 48 h, y había una (`FOR-3528`, Jorge Lozano, 30/11 08:57, ~23 h de antigüedad). El problema era de transparencia: el tooltip decía «1 avisos» —con el plural mal— y el clic llevaba a Menciones, donde no había nada, así que el badge parecía fantasma. Ahora el `title`/`aria-label` desglosa («1 asignación reciente · 0 menciones pendientes») y la pantalla de Menciones muestra una tarjeta con la asignación, quién la hizo y un enlace a `/?tab=asignadas`. El aviso se apagará solo cuando la asignación salga de la ventana de 48 h.
+
+**L83 (usuario, literal)** — "Podemos cambiar el nombre y el icono  de Menciones por otra cosa? dame opciones"
+
+**L84** — Se renombra la pantalla a **Radar** (icono `Radar`) porque ya no solo lista menciones: también muestra las asignaciones recientes. Ruta `/radar`, con redirección desde `/menciones` para no romper marcadores; se actualizan el sidebar, el título del layout, el enlace de la campana y el del toast. El subtítulo pasa a «Lo que llega y te concierne: menciones y asignaciones recientes». Los nombres internos (`Mentions.jsx`, `MentionsProvider`, `useMentions`) se quedan como están: renombrarlos no cambia nada visible y toca tres ficheros con riesgo de romper el sondeo. `46/46` y build correcto.
