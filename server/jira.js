@@ -6,7 +6,7 @@ const MAX_ERROR_BODY_CHARS = 300
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** Campos que el informe necesita de una incidencia. */
-const ISSUE_FIELDS = ['summary', 'status', 'issuetype', 'updated', 'assignee', 'parent', 'subtasks', 'timeoriginalestimate', 'timeestimate']
+const ISSUE_FIELDS = ['summary', 'status', 'issuetype', 'updated', 'assignee', 'parent', 'subtasks', 'statuscategorychangedate', 'timeoriginalestimate', 'timeestimate']
 
 export function normalizeBaseUrl(value) {
   const raw = String(value ?? '').trim()
@@ -136,7 +136,7 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
   async function findTouchedIssues(date, accountId) {
     const jqlDate = date.replaceAll('-', '/')
     const user = String(accountId ?? '').trim()
-    const fields = await withSprint(['summary', 'status', 'issuetype', 'updated', 'creator', 'created', 'assignee', 'subtasks', 'timeoriginalestimate', 'timeestimate'])
+    const fields = await withSprint(['summary', 'status', 'issuetype', 'updated', 'creator', 'created', 'assignee', 'subtasks', 'statuscategorychangedate', 'timeoriginalestimate', 'timeestimate'])
     const attempts = [
       {
         jql: `issue in updatedBy("${user}", "${jqlDate}") ORDER BY updated DESC`,
@@ -158,7 +158,7 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
     throw new Error(`Ninguna consulta JQL funciono:\n- ${errors.join('\n- ')}`)
   }
 
-  async function getIssue(idOrKey, fields = ['summary', 'status', 'issuetype', 'updated', 'subtasks', 'timeoriginalestimate', 'timeestimate']) {
+  async function getIssue(idOrKey, fields = ['summary', 'status', 'issuetype', 'updated', 'subtasks', 'statuscategorychangedate', 'timeoriginalestimate', 'timeestimate']) {
     const params = new URLSearchParams({ fields: (await withSprint(fields)).join(',') })
     const result = await request(`/issue/${encodeURIComponent(idOrKey)}?${params.toString()}`)
     if (result.status !== 200) {
@@ -283,7 +283,7 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
    */
   async function findAssignedIssues() {
     const jql = 'assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC'
-    const fields = await withSprint(['summary', 'status', 'issuetype', 'updated', 'assignee', 'subtasks', 'timeoriginalestimate', 'timeestimate'])
+    const fields = await withSprint(['summary', 'status', 'issuetype', 'updated', 'assignee', 'subtasks', 'statuscategorychangedate', 'timeoriginalestimate', 'timeestimate'])
     const result = await search(jql, { maxResults: 100, fields })
     if (!result.ok) {
       return { issues: [], jql, failed: true, message: result.message }
@@ -340,6 +340,9 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
       // Linea temporal de lo que hizo el usuario ese dia, con hora. Se usa para
       // el tiempo sugerido: los contadores de arriba no dicen cuando paso nada.
       events: [],
+      // Transiciones de estado de cualquier autor, no solo del usuario: saber
+      // cuando entro en DOING es lo que permite medir cuanto estuvo en curso.
+      timeline: [],
     }
 
     for (const entry of history) {
@@ -381,6 +384,20 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
     }
 
     activity.events.sort((a, b) => String(a.at).localeCompare(String(b.at)))
+
+    for (const entry of history) {
+      for (const item of entry.items ?? []) {
+        if (item.field !== 'status') continue
+        activity.timeline.push({
+          at: entry.created,
+          from: item.fromString ?? '',
+          to: item.toString ?? '',
+          by: entry.author?.displayName ?? '',
+          mine: entry.author?.accountId === accountId,
+        })
+      }
+    }
+    activity.timeline.sort((a, b) => String(a.at).localeCompare(String(b.at)))
 
     return activity
   }

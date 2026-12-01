@@ -1,9 +1,10 @@
-import { DEFAULT_HOURS, targetSecondsFor, weekdayOf } from './settings.js'
+import { DEFAULT_HOURS, DEFAULT_START_TIME, targetSecondsFor, weekdayOf } from './settings.js'
 import {
   SUGGESTION_MAX_GAP_MINUTES,
   SUGGESTION_MAX_OPEN_MINUTES,
   isActiveStatus,
   suggestFromActivity,
+  suggestFromTimeline,
 } from './suggestions.js'
 
 /** Fecha local del proceso en formato YYYY-MM-DD, para saber si el informe es de hoy. */
@@ -203,6 +204,7 @@ function toRow(issue, containers) {
     assigned: false,
     mySeconds: 0,
     entries: 0,
+    statusChangedAt: String(issue.fields?.statuscategorychangedate ?? ''),
     estimateSeconds: Number(issue.fields?.timeoriginalestimate ?? 0) || 0,
     remainingSeconds: Number(issue.fields?.timeestimate ?? 0) || 0,
     suggestedSeconds: 0,
@@ -273,6 +275,7 @@ export async function buildDailyReport({
   date,
   containerTypes = containerTypesFromEnv(),
   hours = DEFAULT_HOURS,
+  startTime = DEFAULT_START_TIME,
 }) {
   const me = await jira.getMyself()
   const touched = await jira.findTouchedIssues(date, me.accountId)
@@ -342,6 +345,7 @@ export async function buildDailyReport({
           logged: false,
           mySeconds: 0,
           entries: 0,
+          statusChangedAt: '',
           estimateSeconds: 0,
           remainingSeconds: 0,
           suggestedSeconds: 0,
@@ -420,13 +424,54 @@ export async function buildDailyReport({
   const targetMinutes = Math.round(targetSecondsFor(date, hours) / 60)
   const maxOpenMinutes = targetMinutes > 0 ? targetMinutes : SUGGESTION_MAX_OPEN_MINUTES
 
+  const jornadaStart = Date.parse(`${date}T${startTime}:00`)
+
   for (const row of visible) {
-    if (!row.activity) continue
-    const open = Boolean(now) && row.isMine && isActiveStatus(row.status)
-    const result = suggestFromActivity(row.activity, { now, open, maxOpenMinutes })
+    // 1) Lectura preferente: cuanto estuvo la incidencia en un estado activo
+    // hoy. Es la que entiende una tarea que se cierra ("DOING desde las 8
+    // hasta que la pase a DONE").
+    const span = row.activity?.timeline
+      ? suggestFromTimeline({
+        timeline: row.activity.timeline,
+        date,
+        now,
+        jornadaStart,
+        maxMinutes: targetMinutes > 0 ? targetMinutes : SUGGESTION_MAX_OPEN_MINUTES,
+      })
+      : null
+
+    if (span) {
+      row.suggestedSeconds = span.seconds >= 60 ? span.seconds : 0
+      row.suggestion = {
+        mode: 'span',
+        gaps: [],
+        capped: span.capped,
+        state: span.state,
+        from: span.from,
+        to: span.to,
+        minutes: span.minutes,
+        openFrom: '',
+        openMinutes: span.to ? 0 : span.minutes,
+        openSeconds: span.to ? 0 : span.seconds,
+      }
+      continue
+    }
+
+    // 2) Sin transiciones hoy: huecos entre acciones y, si sigue activa y es
+    // suya, ventana abierta desde la ultima accion o el cambio de categoria.
+    const events = row.activity?.events ?? []
+    const lastEvent = events.length > 0 ? events[events.length - 1].at : ''
+    const statusAt = String(row.statusChangedAt ?? '')
+    const openFrom = [lastEvent, statusAt]
+      .filter((value) => value && String(value).slice(0, 10) === date)
+      .sort((a, b) => Date.parse(a) - Date.parse(b))
+      .at(-1) ?? ''
+    const open = Boolean(now) && row.isMine && isActiveStatus(row.status) && Boolean(openFrom)
+    const result = suggestFromActivity(row.activity, { now, open, openFrom, maxOpenMinutes })
     // Menos de un minuto no es una pista: es ruido de dos clics seguidos.
     row.suggestedSeconds = result.seconds >= 60 ? result.seconds : 0
     row.suggestion = {
+      mode: 'gaps',
       gaps: result.gaps,
       capped: result.capped,
       openFrom: result.openFrom ?? '',
@@ -438,6 +483,7 @@ export async function buildDailyReport({
     available: visible.some((row) => row.suggestedSeconds > 0),
     maxGapMinutes: SUGGESTION_MAX_GAP_MINUTES,
     openTracked: isToday,
+    startTime,
   }
 
   visible.sort((a, b) => {

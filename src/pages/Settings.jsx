@@ -13,6 +13,7 @@ const DAYS = [
 
 export default function Settings() {
   const [hours, setHours] = useState(null)
+  const [startTime, setStartTime] = useState('08:00')
   const [status, setStatus] = useState({ loading: true, saving: false, error: '', saved: false })
 
   const load = useCallback(async () => {
@@ -22,6 +23,7 @@ export default function Settings() {
       const data = await response.json().catch(() => null)
       if (!response.ok) throw new Error(data?.error || `Error HTTP ${response.status}`)
       setHours(data.hours)
+      setStartTime(data.startTime ?? '08:00')
       setStatus({ loading: false, saving: false, error: '', saved: false })
     } catch (cause) {
       setStatus({ loading: false, saving: false, error: cause.message, saved: false })
@@ -39,11 +41,12 @@ export default function Settings() {
       const response = await fetch('/api/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ hours }),
+        body: JSON.stringify({ hours, startTime }),
       })
       const data = await response.json().catch(() => null)
       if (!response.ok) throw new Error(data?.error || `Error HTTP ${response.status}`)
       setHours(data.hours)
+      setStartTime(data.startTime ?? '08:00')
       setStatus({ loading: false, saving: false, error: '', saved: true })
     } catch (cause) {
       setStatus({ loading: false, saving: false, error: cause.message, saved: false })
@@ -95,6 +98,19 @@ export default function Settings() {
               />
             </label>
           ))}
+        </div>
+
+        <div className="mt-5 flex flex-wrap items-end gap-4 border-t border-slate-100 pt-4">
+          <label className="text-sm font-medium text-slate-600">
+            Inicio de la jornada
+            <input
+              type="time"
+              value={startTime}
+              onChange={(event) => setStartTime(event.target.value)}
+              className="mt-1.5 block rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-400"
+            />
+            <span className="mt-1 block text-xs font-normal text-slate-400">Primer instante que cuenta al sugerir tiempo.</span>
+          </label>
         </div>
 
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">

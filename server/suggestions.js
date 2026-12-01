@@ -41,6 +41,8 @@ export function suggestFromActivity(activity, {
   maxGapMinutes = SUGGESTION_MAX_GAP_MINUTES,
   now = null,
   open = false,
+  openFrom = '',
+
   maxOpenMinutes = SUGGESTION_MAX_OPEN_MINUTES,
 } = {}) {
   const events = [...(activity?.events ?? [])]
@@ -49,7 +51,6 @@ export function suggestFromActivity(activity, {
 
   const result = { seconds: 0, gaps: [], capped: false, single: false, openSeconds: 0 }
 
-  if (events.length === 0) return result
   result.single = events.length === 1
 
   for (let index = 1; index < events.length; index += 1) {
@@ -68,8 +69,8 @@ export function suggestFromActivity(activity, {
     })
   }
 
-  if (open && Number.isFinite(time(now))) {
-    const anchor = events.at(-1).at
+  const anchor = Number.isFinite(time(openFrom)) ? openFrom : events.at(-1)?.at
+  if (open && Number.isFinite(time(now)) && Number.isFinite(time(anchor))) {
     const minutes = (time(now) - time(anchor)) / 60000
     if (minutes > 0) {
       const counted = Math.min(minutes, maxOpenMinutes)
@@ -83,4 +84,48 @@ export function suggestFromActivity(activity, {
 
   result.seconds = Math.round(result.seconds)
   return result
+}
+
+/**
+ * Tiempo que la incidencia estuvo en un estado activo hoy.
+ *
+ * Es la lectura que sirve cuando la tarea se cierra: si entro en DOING el dia
+ * anterior y hoy pasa a DONE a las 09:23, el tramo es desde el inicio de la
+ * jornada (nunca antes) hasta ese momento. Si sigue activa, hasta ahora.
+ *
+ * Devuelve null cuando hoy no hubo ninguna transicion de estado: entonces
+ * decide la otra lectura (huecos entre acciones).
+ */
+export function suggestFromTimeline({ timeline, date, now, jornadaStart, maxMinutes = 480 }) {
+  const transitions = (timeline ?? [])
+    .filter((entry) => Number.isFinite(Date.parse(entry?.at)))
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+
+  const today = transitions.filter((entry) => String(entry.at).slice(0, 10) === date)
+  if (today.length === 0) return null
+
+  const last = today.at(-1)
+  const lastAt = Date.parse(last.at)
+
+  // Entrada mas reciente en un estado activo, hasta el ultimo cambio de hoy.
+  const entry = [...transitions]
+    .reverse()
+    .find((item) => Date.parse(item.at) <= lastAt && isActiveStatus(item.to))
+  if (!entry) return null
+
+  const startMs = Math.max(Number(jornadaStart) || 0, Date.parse(entry.at))
+  const endMs = isActiveStatus(last.to) && Number.isFinite(Date.parse(now))
+    ? Date.parse(now)
+    : lastAt
+  const minutes = (endMs - startMs) / 60000
+  if (!(minutes > 0)) return null
+
+  return {
+    seconds: Math.round(Math.min(minutes, maxMinutes) * 60),
+    state: entry.to,
+    from: entry.at,
+    to: isActiveStatus(last.to) ? '' : last.at,
+    minutes: Math.round(minutes),
+    capped: minutes > maxMinutes,
+  }
 }

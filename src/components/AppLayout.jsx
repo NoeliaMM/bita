@@ -10,6 +10,7 @@ const TITLES = {
   '/': 'Mi actividad',
   '/radar': 'Radar',
   '/menciones': 'Radar',
+  '/anotaciones': 'Anotaciones',
   '/pendientes': 'Pendientes',
   '/configuracion': 'Configuración',
 }

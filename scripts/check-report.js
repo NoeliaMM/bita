@@ -9,10 +9,11 @@ import { createLedger } from '../server/ledger.js'
 import { createApiHandler } from '../server/api.js'
 import { createSettings, DEFAULT_HOURS, targetSecondsFor } from '../server/settings.js'
 import { createTasks } from '../server/tasks.js'
+import { createNotes, parseNote } from '../server/notes.js'
 import { buildAssignments } from '../server/assignments.js'
 import { groupBySprint, statusTone } from '../src/lib/activityView.js'
 import { buildDailyReport, canImputeOn, formatDuration, sumSeconds } from '../server/report.js'
-import { suggestFromActivity, isActiveStatus, SUGGESTION_MAX_GAP_MINUTES } from '../server/suggestions.js'
+import { suggestFromActivity, suggestFromTimeline, isActiveStatus, SUGGESTION_MAX_GAP_MINUTES } from '../server/suggestions.js'
 
 const results = []
 
@@ -636,11 +637,13 @@ await check('clasifica que hizo el usuario en la incidencia', async () => {
     assert.deepEqual(row.activity.statusChanges, [{ from: 'TO DO', to: 'DOING' }])
     assert.deepEqual(row.activity.editedFields, ['summary'])
     assert.equal(row.meaningful, true)
-    // 09:00 comentario, 10:00 status, 11:00 summary: dos huecos de 60m,
-    // ambos recortados al tope, asi que la sugerencia son 90 minutos.
-    assert.equal(row.suggestedSeconds, 90 * 60, 'huecos recortados entre tus cambios')
-    assert.equal(row.suggestion.capped, true)
-    assert.equal(row.suggestion.gaps.length, 2)
+    // La incidencia entra en DOING a las 10:00 y a las 12:00 otro autor la
+    // cambia: el tramo en curso son 2 horas, y esa lectura manda sobre los
+    // huecos entre acciones.
+    assert.equal(row.suggestedSeconds, 120 * 60, 'tiempo en DOING de 10:00 a 12:00')
+    assert.equal(row.suggestion.mode, 'span')
+    assert.equal(row.suggestion.state, 'DOING')
+    assert.equal(row.suggestion.minutes, 120)
     assert.equal(report.suggestion.available, true)
     assert.equal(report.suggestion.maxGapMinutes, SUGGESTION_MAX_GAP_MINUTES)
     assert.equal(row.suggestion.openMinutes, 0, 'dia pasado: sin ventana abierta')
@@ -1417,6 +1420,176 @@ await check('/api/worklogs deja imputar en un SOP', async () => {
   } finally {
     await stub.close()
   }
+})
+
+await check('una tarea en DOING movida hoy ya sugiere tiempo, aunque no la toques', async () => {
+  const pad = (n) => String(n).padStart(2, '0')
+  const stampFor = (minutesAgo) => {
+    const d = new Date(Date.now() - minutesAgo * 60000)
+    const off = -d.getTimezoneOffset()
+    const abs = Math.abs(off)
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00.000`
+      + `${off >= 0 ? '+' : '-'}${pad(Math.floor(abs / 60))}${pad(abs % 60)}`
+  }
+
+  const run = async (statusDate) => {
+    const ISSUE = {
+      id: '1001',
+      key: 'FOR-1',
+      fields: {
+        summary: 'En curso',
+        issuetype: { name: 'Desarrollo' },
+        status: { name: 'DOING', statusCategory: { key: 'indeterminate' } },
+        assignee: { accountId: 'acc-me', displayName: 'Noelia' },
+        statuscategorychangedate: statusDate,
+      },
+    }
+    const stub = await startStub({
+      'GET /rest/api/3/myself': { status: 200, body: ME },
+      'POST /rest/api/3/search/jql': (ctx) => (
+        ctx.body.jql.includes('statusCategory') || ctx.body.jql.includes('updatedBy')
+          ? { status: 200, body: { issues: ctx.body.jql.includes('updatedBy') ? [] : [ISSUE] } }
+          : { status: 200, body: { issues: [] } }
+      ),
+    })
+    try {
+      const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+      const report = await buildDailyReport({ jira, date: statusDate.slice(0, 10) })
+      return report.rows.find((row) => row.key === 'FOR-1')
+    } finally {
+      await stub.close()
+    }
+  }
+
+  const recent = await run(stampFor(30))
+  assert.ok(recent.suggestedSeconds >= 28 * 60, `ventana abierta de ~30 min, fue ${recent.suggestedSeconds}`)
+  assert.equal(recent.suggestion.openMinutes >= 29, true)
+
+  const stale = await run(stampFor(3 * 24 * 60))
+  assert.equal(stale.suggestedSeconds, 0, 'si entro en DOING hace dias no se cuenta')
+})
+
+await check('sugerencia: tiempo en estado activo desde el inicio de jornada', async () => {
+  const day = '2026-12-01'
+
+  // Cerrada hoy: entro en DOING el dia anterior, se cierra a las 09:23.
+  const closed = suggestFromTimeline({
+    timeline: [
+      { at: '2026-11-30T17:51:00.000+0100', from: 'PENDING', to: 'DOING' },
+      { at: `${day}T09:23:00.000+0100`, from: 'DOING', to: 'DONE' },
+    ],
+    date: day,
+    now: `${day}T09:30:00.000+0100`,
+    jornadaStart: Date.parse(`${day}T08:00:00`),
+  })
+  assert.equal(closed.minutes, 83, 'de las 08:00 a las 09:23')
+  assert.equal(closed.seconds, 83 * 60)
+  assert.equal(closed.state, 'DOING')
+  assert.equal(closed.to, `${day}T09:23:00.000+0100`)
+
+  // Abierta: entra en DOING hoy y sigue asi.
+  const open = suggestFromTimeline({
+    timeline: [
+      { at: `${day}T09:09:00.000+0100`, from: 'PENDING', to: 'TO DO' },
+      { at: `${day}T09:26:00.000+0100`, from: 'TO DO', to: 'DOING' },
+    ],
+    date: day,
+    now: `${day}T09:40:00.000+0100`,
+    jornadaStart: Date.parse(`${day}T08:00:00`),
+  })
+  assert.equal(open.minutes, 14, 'de 09:26 hasta ahora, no desde el inicio de jornada')
+  assert.equal(open.to, '', 'sigue abierta')
+
+  // Sin transiciones hoy: que decida la otra lectura.
+  assert.equal(suggestFromTimeline({
+    timeline: [{ at: '2026-11-20T10:00:00.000+0100', from: 'TO DO', to: 'DOING' }],
+    date: day,
+    now: `${day}T10:00:00.000+0100`,
+    jornadaStart: Date.parse(`${day}T08:00:00`),
+  }), null)
+
+  // Cerrada en un estado que no es activo y sin haber entrado nunca en uno.
+  assert.equal(suggestFromTimeline({
+    timeline: [{ at: `${day}T09:00:00.000+0100`, from: 'TO DO', to: 'BLOCKED' }],
+    date: day,
+    now: `${day}T10:00:00.000+0100`,
+    jornadaStart: Date.parse(`${day}T08:00:00`),
+  }), null)
+})
+
+await check('una anotacion puede llevar la clave de la incidencia', async () => {
+  assert.deepEqual(parseNote('FOR-3536: el boton no responde'), { issueKey: 'FOR-3536', text: 'el boton no responde' })
+  assert.deepEqual(parseNote('for-3536 - el boton'), { issueKey: 'FOR-3536', text: 'el boton' })
+  assert.deepEqual(parseNote('revisar el listado'), { issueKey: '', text: 'revisar el listado' })
+  assert.deepEqual(parseNote('FOR-1234'), { issueKey: '', text: 'FOR-1234' }, 'sin texto detras no es clave')
+  assert.equal(parseNote('   '), null)
+})
+
+await check('las anotaciones se crean, se editan y se borran', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bita-'))
+  const file = join(dir, 'notes.json')
+  const notes = createNotes(file)
+  const handler = createApiHandler({ services: { notes } })
+
+  const empty = mockResponse()
+  await handler(mockRequest('GET', '/api/notes'), empty)
+  assert.deepEqual(JSON.parse(empty.body).notes, [])
+
+  const created = mockResponse()
+  await handler(mockRequest('POST', '/api/notes', { text: '  FOR-3536: el   boton no responde ' }), created)
+  assert.equal(created.statusCode, 201)
+  const note = JSON.parse(created.body).note
+  assert.equal(note.issueKey, 'FOR-3536', 'la clave sale del propio texto')
+  assert.equal(note.text, 'el boton no responde')
+
+  const plain = mockResponse()
+  await handler(mockRequest('POST', '/api/notes', { text: 'revisar el listado' }), plain)
+  assert.equal(JSON.parse(plain.body).note.issueKey, '')
+
+  const blank = mockResponse()
+  await handler(mockRequest('POST', '/api/notes', { text: '   ' }), blank)
+  assert.equal(blank.statusCode, 400)
+
+  const edited = mockResponse()
+  await handler(mockRequest('PATCH', `/api/notes/${note.id}`, { text: 'FOR-3537: otra cosa' }), edited)
+  assert.equal(JSON.parse(edited.body).note.issueKey, 'FOR-3537')
+
+  const missing = mockResponse()
+  await handler(mockRequest('DELETE', '/api/notes/no-existe'), missing)
+  assert.equal(missing.statusCode, 404)
+
+  const removed = mockResponse()
+  await handler(mockRequest('DELETE', `/api/notes/${note.id}`), removed)
+  assert.equal(removed.statusCode, 200)
+  assert.equal(createNotes(file).list().length, 1, 'persiste en disco')
+})
+
+await check('exporta las anotaciones a un .docx valido', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bita-'))
+  const notes = createNotes(join(dir, 'notes.json'))
+  notes.add('FOR-1: primera')
+  notes.add('segunda suelta con & y <raro>')
+  const handler = createApiHandler({ services: { notes } })
+
+  const res = mockResponse()
+  await handler(mockRequest('GET', '/api/notes/export'), res)
+
+  assert.equal(res.statusCode, 200)
+  assert.match(res.headers['content-type'], /wordprocessingml\.document/)
+  assert.match(res.headers['content-disposition'], /anotaciones-\d{4}-\d{2}-\d{2}\.docx/)
+
+  const buffer = Buffer.isBuffer(res.body) ? res.body : Buffer.from(String(res.body))
+  assert.equal(buffer.subarray(0, 4).toString('hex'), '504b0304', 'firma de ZIP')
+  const xml = buffer.toString('utf8')
+  assert.match(xml, /word\/document\.xml/, 'la parte del documento va dentro')
+  assert.match(xml, /primera/, 'las entradas van sin comprimir')
+  assert.match(xml, /segunda suelta/)
+  assert.match(xml, /&amp;/, 'el texto se escapa para el XML')
+  assert.match(xml, /&lt;raro&gt;/)
+  assert.match(xml, /FOR-1/, 'el grupo lleva la clave como encabezado')
+  assert.match(xml, /Sin incidencia/, 'las notas sin clave van a su propio grupo')
+  assert.match(xml, />1\. */, 'las entradas van numeradas')
+  assert.doesNotMatch(xml, /\d{2}\/\d{2}\/\d{4}/, 'el documento no lleva fecha')
 })
 
 const failed = results.filter((result) => !result.ok)

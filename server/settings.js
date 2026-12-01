@@ -9,6 +9,10 @@ export const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']
 
 export const DEFAULT_HOURS = { sun: 0, mon: 8, tue: 8, wed: 8, thu: 8, fri: 7, sat: 0 }
 
+/** Hora a la que empieza la jornada. Ancla el tiempo sugerido de las tareas cerradas. */
+export const DEFAULT_START_TIME = '08:00'
+const START_TIME_PATTERN = /^([01]?\d|2[0-3]):[0-5]\d$/
+
 export function normalizeSettings(raw) {
   const source = raw && typeof raw === 'object' ? raw : {}
   const hours = {}
@@ -18,7 +22,10 @@ export function normalizeSettings(raw) {
       ? Math.round(value * 100) / 100
       : DEFAULT_HOURS[day]
   }
-  return { hours }
+  const startTime = START_TIME_PATTERN.test(String(source.startTime ?? '').trim())
+    ? String(source.startTime).trim().padStart(5, '0')
+    : DEFAULT_START_TIME
+  return { hours, startTime }
 }
 
 /**
@@ -34,8 +41,8 @@ export function createSettings(file = process.env.BITA_SETTINGS || resolve(ROOT,
     }
   }
 
-  function write(hours) {
-    const next = normalizeSettings({ hours })
+  function write(input) {
+    const next = normalizeSettings(input)
     mkdirSync(dirname(file), { recursive: true })
     writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`)
     return next

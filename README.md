@@ -76,7 +76,9 @@ En **Mi actividad**, la columna **HOY** es el botón. Sin tiempo muestra un relo
 
 En una **tarea padre** no hay reloj: solo agrupa trabajo. Se considera padre cualquier incidencia **con subtareas**, más los tipos contenedor aunque aún no las tengan (`HU`, `DT`, `Epic`); por eso también caen aquí los `BUG` y las `HU Técnica` con hijas. La celda muestra el tiempo sin dejar tocarlo y la API rechaza la escritura con `409`. La excepción es **`SOP`**, que sí lleva horas.
 
-Debajo del reloj aparece a veces un **tiempo sugerido** (`~20m`): la suma de los huecos entre tus propios cambios en esa incidencia ese día, recortando cada hueco a **45 minutos** para no contar tiempo muerto entre tarea y tarea. El tooltip muestra la línea temporal exacta (`12:00→12:20 (20m)`), así que siempre puedes ver de dónde sale el número.
+Debajo del reloj aparece a veces un **tiempo sugerido**. La lectura principal es **cuánto estuvo la incidencia en un estado activo hoy**: si entró en `DOING` ayer a las 17:51 y hoy la pasas a `DONE` a las 09:23, sugiere de las **08:00** a las 09:23. La hora de inicio se configura en **Configuración → Inicio de la jornada** y nada cuenta antes de ella. Si sigue activa, cuenta hasta el momento de mirar.
+
+Si hoy no hubo cambios de estado, cae a la lectura secundaria: la suma de los huecos entre tus propios cambios, con cada hueco recortado a **45 minutos**. El tooltip dice la línea temporal exacta (`DOING 08:00→09:23 · 83 min`), así que siempre puedes ver de dónde sale el número.
 
 Si la incidencia **es tuya**, sigue en `DOING` y el informe es del día de hoy, el último cambio queda abierto y se cuenta **hasta el momento de mirar**: una tarea en `DOING` desde las 08:19 lleva casi dos horas. La ventana abierta se corta en la jornada configurada del día.
 
@@ -118,9 +120,19 @@ La pantalla **Pendientes** recoge los cabos sueltos que no son tickets: llamar a
 
 Vive fuera de Jira a propósito: si algo necesita seguimiento serio, es una incidencia. Aquí solo lo que se perdería por no apuntarlo. Se guarda en `data/tasks.json`, ignorado por git.
 
+### Anotaciones
+
+La pantalla **Anotaciones** es un cuaderno de campo: apuntas rápido lo que ves mientras pruebas y sigues. No se marca ni se cierra, se acumula.
+
+Si la nota empieza por una clave (`FOR-1234: el botón no responde`), se asocia a esa incidencia y la lista se **agrupa por tarea**, para poder llevar varios QA a la vez sin mezclar hallazgos. El grupo con la anotación más reciente queda arriba y *Sin incidencia* al final.
+
+**Descargar Word** genera un `.docx` con una **lista numerada** por tarea, en orden de escritura y sin fechas: título, grupo por incidencia y las anotaciones numeradas desde 1 en cada grupo.
+
+Vive en `data/notes.json`, ignorado por git. El `.docx` se construye sin dependencias: es un ZIP con el XML de Word dentro, con las entradas sin comprimir — un formato válido que Word abre sin avisos.
+
 ### Jornada laboral
 
-En **Configuración** defines las horas objetivo de cada día de la semana. Por defecto: 8 h de lunes a jueves y 7 h el viernes, fines de semana a 0. Se guarda en `data/settings.json` (ignorado por git).
+En **Configuración** defines las horas objetivo de cada día de la semana y la **hora de inicio de la jornada**, que es el primer instante que cuenta al sugerir tiempo. Por defecto: 8 h de lunes a jueves y 7 h el viernes, fines de semana a 0. Se guarda en `data/settings.json` (ignorado por git).
 
 El Dashboard muestra una barra con lo imputado frente al objetivo de hoy y cuánto falta. Mi actividad repite el dato para la fecha consultada. Un día con 0 h objetivo se trata como no laborable: no hay barra ni exigencia.
 
@@ -138,6 +150,7 @@ No hay datos locales. La actividad y el tiempo se consultan a Jira y Tempo en ca
 - [x] Informe diario de solo lectura en la terminal (`npm run report`)
 - [x] Conexión segura: API local, credenciales fuera del navegador
 - [x] Pendientes fuera de Jira (llamadas, recados)
+- [x] Anotaciones de QA con descarga en Word
 - [ ] Informes semanales y mensuales
 
 ## OpenCode

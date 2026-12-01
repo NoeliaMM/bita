@@ -6,6 +6,8 @@ import { createTempoClient } from './tempo.js'
 import { createLedger } from './ledger.js'
 import { createSettings, WEEKDAYS } from './settings.js'
 import { createTasks } from './tasks.js'
+import { createNotes } from './notes.js'
+import { buildDocx } from './docx.js'
 import { buildDailyReport, canImputeOn, containerTypesFromEnv } from './report.js'
 import { buildMentions } from './mentions.js'
 import { buildAssignments } from './assignments.js'
@@ -50,7 +52,7 @@ function readClients() {
 async function loadReport(date) {
   const { jira, tempo } = readClients()
   const settings = createSettings().read()
-  return buildDailyReport({ jira, tempo, date, hours: settings.hours })
+  return buildDailyReport({ jira, tempo, date, hours: settings.hours, startTime: settings.startTime })
 }
 
 function sendJson(res, status, payload) {
@@ -97,7 +99,7 @@ export function createApiHandler({ loadReportImpl = loadReport, services = null 
   const resolveServices = () => {
     if (services) return services
     const { jira, tempo } = readClients()
-    return { jira, tempo, ledger: createLedger(), settings: createSettings(), tasks: createTasks() }
+    return { jira, tempo, ledger: createLedger(), settings: createSettings(), tasks: createTasks(), notes: createNotes() }
   }
 
   return async function handler(req, res) {
@@ -210,9 +212,107 @@ export function createApiHandler({ loadReportImpl = loadReport, services = null 
             return
           }
         }
+        const startTime = payload?.startTime
+        if (startTime !== undefined && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(String(startTime))) {
+          sendJson(res, 400, { error: 'startTime debe ser HH:MM' })
+          return
+        }
         const { settings } = resolveServices()
-        const merged = { ...settings.read().hours, ...hours }
-        sendJson(res, 200, settings.write(merged))
+        const current = settings.read()
+        sendJson(res, 200, settings.write({
+          hours: { ...current.hours, ...hours },
+          startTime: startTime ?? current.startTime,
+        }))
+        return
+      }
+
+      if (pathname === '/api/notes' && method === 'GET') {
+        const { notes } = resolveServices()
+        sendJson(res, 200, { notes: notes.list() })
+        return
+      }
+
+      if (pathname === '/api/notes' && method === 'POST') {
+        const payload = await readJson(req)
+        const { notes } = resolveServices()
+        try {
+          sendJson(res, 201, { note: notes.add(payload?.text) })
+        } catch (error) {
+          sendJson(res, 400, { error: error.message })
+        }
+        return
+      }
+
+      if (pathname === '/api/notes/export' && method === 'GET') {
+        const { notes } = resolveServices()
+        const list = notes.list()
+        const lineOf = (note) => ({ text: note.text })
+
+        const groups = new Map()
+        for (const note of list) {
+          const key = note.issueKey || ''
+          if (!groups.has(key)) groups.set(key, [])
+          groups.get(key).push(note)
+        }
+        const sections = [...groups.entries()]
+          .map(([key, items]) => ({ key, items, latest: Date.parse(items[items.length - 1].createdAt) || 0 }))
+          .sort((left, right) => {
+            if (Boolean(left.key) !== Boolean(right.key)) return left.key ? -1 : 1
+            return right.latest - left.latest
+          })
+          .map(({ key, items }) => ({
+            heading: key || 'Sin incidencia',
+            lines: items.map(lineOf),
+          }))
+
+        const buffer = buildDocx({
+          title: 'Anotaciones',
+          subtitle: `${list.length} ${list.length === 1 ? 'anotación' : 'anotaciones'}`,
+          sections,
+        })
+        res.writeHead(200, {
+          'content-type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'content-disposition': `attachment; filename="anotaciones-${localDateString()}.docx"`,
+          'content-length': String(buffer.length),
+          'cache-control': 'no-store',
+        })
+        res.end(buffer)
+        return
+      }
+
+      if (pathname.startsWith('/api/notes/')) {
+        const id = decodeURIComponent(pathname.slice('/api/notes/'.length))
+        if (!id) {
+          sendJson(res, 400, { error: 'Falta el identificador de la anotacion' })
+          return
+        }
+        const { notes } = resolveServices()
+
+        if (method === 'PATCH' || method === 'PUT') {
+          const payload = await readJson(req)
+          try {
+            const note = notes.update(id, { text: payload?.text })
+            if (!note) {
+              sendJson(res, 404, { error: 'Esa anotacion no existe' })
+              return
+            }
+            sendJson(res, 200, { note })
+          } catch (error) {
+            sendJson(res, 400, { error: error.message })
+          }
+          return
+        }
+
+        if (method === 'DELETE') {
+          if (!notes.remove(id)) {
+            sendJson(res, 404, { error: 'Esa anotacion no existe' })
+            return
+          }
+          sendJson(res, 200, { ok: true, id })
+          return
+        }
+
+        sendJson(res, 405, { error: 'Metodo no permitido' })
         return
       }
 

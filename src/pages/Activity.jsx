@@ -56,6 +56,12 @@ function KeyCell({ row, siteUrl }) {
 
 function suggestionTitle(row) {
   const suggestion = row.suggestion ?? {}
+  if (suggestion.mode === 'span') {
+    const from = String(suggestion.from ?? '').slice(11, 16)
+    const to = suggestion.to ? String(suggestion.to).slice(11, 16) : 'ahora'
+    const cap = suggestion.capped ? ' · recortado al tope del día' : ''
+    return `Tiempo en ${suggestion.state}: ${from}→${to} (${suggestion.minutes} min)${cap}`
+  }
   const parts = (suggestion.gaps ?? []).map((gap) => {
     const from = String(gap.from).slice(11, 16)
     const to = String(gap.to).slice(11, 16)
