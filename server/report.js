@@ -215,15 +215,30 @@ function toRow(issue, containers) {
 }
 
 /**
- * Una edicion del Analisis Tecnico o Funcional en la HU no marca a sus hijos,
- * asi que Jira nunca los da por tocados. Se enlazan aqui: si el padre cambio
- * uno de esos campos hoy, el hijo cuyo titulo empieza por el prefijo del campo
- * pasa a contar como tocado. Sin prefijo reconocible no se marca nada.
+ * Una edicion de analisis en el padre no marca a sus hijos, asi que Jira nunca
+ * los da por tocados. Se enlazan aqui: cada campo apunta al hijo cuyo titulo
+ * empieza por su prefijo, y si ese hijo no existe, el trabajo cae al DES.
+ *
+ * Vale para contenedores y para BUGs: colgando de un BUG estan los mismos
+ * hijos (AT, DES, QA, MR) con el tipo en el prefijo del titulo.
  */
 const ANALYSIS_LINKS = [
-  { field: 'Análisis Técnico', short: 'AT', prefix: '(AT ' },
-  { field: 'Análisis Funcional', short: 'AF', prefix: '(AF ' },
+  { field: 'Análisis Técnico', targets: [['(AT ', 'AT']] },
+  { field: 'Análisis Funcional', targets: [['(AF ', 'AF']] },
+  // El triaje no tiene hijo propio: es la antesala del analisis.
+  { field: 'PreAnálisis', targets: [['(AF ', 'AF'], ['(AT ', 'AT']] },
 ]
+
+/** Respaldo cuando el padre no tiene ningun hijo de analisis. */
+const FALLBACK_TARGET = ['(DES ', 'DES']
+
+/** Tipos que pueden tener hijos de analisis ademas de los contenedores. */
+const ANALYSIS_PARENT_TYPES = new Set(['bug'])
+
+const isAnalysisParent = (row) => row.isContainer
+  || ANALYSIS_PARENT_TYPES.has(String(row.issueType ?? '').trim().toLowerCase())
+
+const summaryOf = (child) => String(child.fields?.summary ?? '').trim().toUpperCase()
 
 async function linkParentAnalyses({ jira, rows, upsert }) {
   const wanted = new Map()
@@ -231,7 +246,7 @@ async function linkParentAnalyses({ jira, rows, upsert }) {
     const fieldId = await jira.getFieldIdByName(link.field)
     if (!fieldId) continue
     for (const row of rows.values()) {
-      if (!row.isContainer || !row.touched) continue
+      if (!isAnalysisParent(row) || !row.touched) continue
       if (!(row.activity?.editedFieldIds ?? []).includes(fieldId)) continue
       if (!wanted.has(row.key)) wanted.set(row.key, [])
       wanted.get(row.key).push(link)
@@ -240,21 +255,50 @@ async function linkParentAnalyses({ jira, rows, upsert }) {
   if (wanted.size === 0) return
 
   const children = await jira.findChildrenOfParents([...wanted.keys()])
+  const byParent = new Map()
   for (const child of children) {
     const parentKey = child.fields?.parent?.key
-    const links = wanted.get(parentKey)
-    if (!links) continue
-    const summary = String(child.fields?.summary ?? '').trim().toUpperCase()
-    const match = links.find((link) => summary.startsWith(link.prefix))
-    if (!match) continue
+    if (!parentKey) continue
+    if (!byParent.has(parentKey)) byParent.set(parentKey, [])
+    byParent.get(parentKey).push(child)
+  }
 
-    const row = upsert(child)
-    row.touched = true
-    row.touchedViaParent = { parent: parentKey, label: match.short, field: match.field }
-    const part = { key: 'parent', label: `vía ${match.short} de ${parentKey}`, detail: match.field }
-    row.activityParts = [part, ...(row.activityParts ?? [])]
-    if (!row.activityLabel) row.activityLabel = part.label
-    row.meaningful = true
+  for (const [parentKey, links] of wanted) {
+    const siblings = byParent.get(parentKey) ?? []
+    if (siblings.length === 0) continue
+
+    // Un hijo puede recibir el trabajo de dos campos; se marca una sola vez.
+    const targets = new Map()
+    for (const link of links) {
+      let chosen = null
+      let short = ''
+      for (const [prefix, label] of link.targets) {
+        const child = siblings.find((item) => summaryOf(item).startsWith(prefix))
+        if (child) {
+          chosen = child
+          short = label
+          break
+        }
+      }
+      if (!chosen) {
+        const fallback = siblings.find((item) => summaryOf(item).startsWith(FALLBACK_TARGET[0]))
+        if (!fallback) continue
+        chosen = fallback
+        short = FALLBACK_TARGET[1]
+      }
+      const id = String(chosen.id)
+      if (!targets.has(id)) targets.set(id, { child: chosen, short, field: link.field })
+    }
+
+    for (const { child, short, field } of targets.values()) {
+      const row = upsert(child)
+      row.touched = true
+      row.touchedViaParent = { parent: parentKey, label: short, field }
+      const part = { key: 'parent', label: `vía ${short} de ${parentKey}`, detail: field }
+      row.activityParts = [part, ...(row.activityParts ?? [])]
+      if (!row.activityLabel) row.activityLabel = part.label
+      row.meaningful = true
+    }
   }
 }
 

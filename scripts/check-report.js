@@ -1828,6 +1828,73 @@ await check('la Daily del sprint en curso se fija arriba', async () => {
   }
 })
 
+await check('un BUG reparte el analisis a su hijo, y sin AT/AF cae al DES', async () => {
+  const AT = { id: '11', key: 'FOR-11', fields: { summary: '(AT BUG) algo', issuetype: { name: 'Análisis' }, status: { name: 'DONE' }, parent: { key: 'FOR-9' } } }
+  const DES = { id: '12', key: 'FOR-12', fields: { summary: '(DES BUG) algo', issuetype: { name: 'Desarrollo' }, status: { name: 'DOING' }, parent: { key: 'FOR-9' } } }
+  const BUG = {
+    id: '900',
+    key: 'FOR-9',
+    fields: { summary: '(Citación) bug', issuetype: { name: 'BUG' }, status: { name: 'DOING', statusCategory: { key: 'indeterminate' } } },
+  }
+
+  const run = async ({ children, fieldId }) => {
+    const stub = await startStub({
+      'GET /rest/api/3/myself': { status: 200, body: ME },
+      'GET /rest/api/3/field': {
+        status: 200,
+        body: [
+          { id: 'customfield_10251', name: 'Análisis Técnico', custom: true, schema: { type: 'string' } },
+          { id: 'customfield_10250', name: 'Análisis Funcional', custom: true, schema: { type: 'string' } },
+          { id: 'customfield_10218', name: 'PreAnálisis', custom: true, schema: { type: 'string' } },
+        ],
+      },
+      'POST /rest/api/3/search/jql': (ctx) => {
+        const jql = ctx.body.jql
+        if (jql.includes('updatedBy')) return { status: 200, body: { issues: [BUG] } }
+        if (jql.includes('parent in (')) return { status: 200, body: { issues: children } }
+        return { status: 200, body: { issues: [] } }
+      },
+      'GET /rest/api/3/issue/FOR-9/changelog': {
+        status: 200,
+        body: {
+          startAt: 0,
+          maxResults: 100,
+          total: 1,
+          values: [{
+            id: 'c1',
+            author: { accountId: 'acc-me' },
+            created: `${DATE}T10:00:00.000+0100`,
+            items: [{ field: 'x', fieldId, fieldtype: 'custom' }],
+          }],
+        },
+      },
+      'GET /rest/api/3/issue/FOR-9/comment': { status: 200, body: { startAt: 0, maxResults: 100, total: 0, comments: [] } },
+    })
+    try {
+      const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+      const report = await buildDailyReport({ jira, date: DATE })
+      return report.rows
+    } finally {
+      await stub.close()
+    }
+  }
+
+  const tecnico = await run({ children: [AT, DES], fieldId: 'customfield_10251' })
+  assert.equal(tecnico.find((row) => row.key === 'FOR-11')?.touchedViaParent?.label, 'AT', 'AT al hijo AT')
+
+  const funcionalSinAF = await run({ children: [AT, DES], fieldId: 'customfield_10250' })
+  assert.equal(funcionalSinAF.find((row) => row.key === 'FOR-12')?.touchedViaParent?.label, 'DES', 'sin AF cae al DES')
+
+  const triage = await run({ children: [AT, DES], fieldId: 'customfield_10218' })
+  assert.equal(triage.find((row) => row.key === 'FOR-11')?.touchedViaParent?.label, 'AT', 'el triaje usa el analisis que haya')
+
+  const triageSinNada = await run({ children: [DES], fieldId: 'customfield_10218' })
+  assert.equal(triageSinNada.find((row) => row.key === 'FOR-12')?.touchedViaParent?.label, 'DES', 'sin analisis, al DES')
+
+  // El BUG sigue visible: no es contenedor, no se esconde.
+  assert.equal(triageSinNada.some((row) => row.key === 'FOR-9'), true)
+})
+
 const failed = results.filter((result) => !result.ok)
 for (const result of results) {
   console.log(`${result.ok ? 'PASS' : 'FAIL'} ${result.name}${result.ok ? '' : ` => ${result.message}`}`)
