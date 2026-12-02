@@ -286,3 +286,7 @@ Detalle observado al medir: había sugerencias de **menos de un minuto** que se 
 **L103** — Causa: el PUT reenviaba `billableSeconds` copiado del worklog actual (L47) para no perder la facturación al reescribir. Su cuenta **lee** ese campo pero no puede **fijarlo**, así que Tempo rechaza el PUT entero por ese motivo. Ahora se intenta con el campo y, si el error menciona facturables/billable, se reintenta una vez sin él. Verificado en solo lectura sobre el worklog real `7899`: tiene `billableSeconds: 15000` y el autor es la usuaria, así que el GET funciona y el fallo era exclusivamente el campo.
 
 **L104** — Segundo defecto de la misma familia, encontrado al revisar: Tempo devuelve `attributes` como `{ self, values }`, no como array, así que `Array.isArray(current.attributes)` era siempre falso y los atributos se perdían al editar sin avisar. Ahora se aceptan las dos formas (`values` incluido) y se envía el array que espera el PUT. `56/56` y build correcto.
+
+**L105 (usuario, literal)** — "parece que lo hace bien"
+
+**L106 — duda cerrada**: al editar sin enviar `billableSeconds`, Tempo **conserva** la facturación del worklog. Confirmado por la usuaria tras la corrección de L103. Por tanto el reintento sin ese campo es seguro y no hace falta leer el worklog después de guardar para avisar de una pérdida.
