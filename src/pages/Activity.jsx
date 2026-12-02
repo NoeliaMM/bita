@@ -224,6 +224,10 @@ export default function Activity() {
     [assignments],
   )
 
+  // Las asignadas son la cola abierta de hoy: en un dia pasado no existen.
+  const tabs = report?.isToday === false ? TABS.filter((item) => item.id !== 'assigned') : TABS
+  const currentTab = tabs.some((item) => item.id === tab) ? tab : 'worked'
+
   const { worked, pending, assigned } = useMemo(() => {
     if (!report) return { worked: [], pending: [], assigned: [] }
     const allWorked = report.rows.filter(workedToday)
@@ -235,15 +239,15 @@ export default function Activity() {
   }, [report])
 
   const visible = useMemo(() => {
-    const source = tab === 'pending' ? pending : tab === 'assigned' ? assigned : worked
+    const source = currentTab === 'pending' ? pending : currentTab === 'assigned' ? assigned : worked
     const needle = query.trim().toLowerCase()
     if (!needle) return source
     return source.filter((row) => `${row.key} ${row.summary} ${row.status}`.toLowerCase().includes(needle))
-  }, [tab, worked, pending, assigned, query])
+  }, [currentTab, worked, pending, assigned, query])
 
   const sprintGroups = useMemo(
-    () => (tab === 'assigned' ? groupBySprint(visible) : []),
-    [tab, visible],
+    () => (currentTab === 'assigned' ? groupBySprint(visible) : []),
+    [currentTab, visible],
   )
 
   const counts = { worked: worked.length, pending: pending.length, assigned: assigned.length }
@@ -317,11 +321,13 @@ export default function Activity() {
         </div>
       )}
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className={`grid gap-4 sm:grid-cols-2 ${report?.isToday === false ? 'xl:grid-cols-3' : 'xl:grid-cols-4'}`}>
         <StatCard label="Tiempo imputado" value={report ? formatDuration(imputed) : '—'} hint={targetSeconds > 0 ? `de ${formatDuration(targetSeconds)}` : 'Día no laborable'} icon={Clock3} tone="blue" />
         <StatCard label="Tocadas" value={report ? report.totals.touched : '—'} hint="Con actividad tuya" icon={ActivityIcon} tone="emerald" />
         <StatCard label="Sin imputar" value={report ? pending.length : '—'} hint="Tocadas sin horas" icon={AlarmClock} tone="amber" />
-        <StatCard label="Asignadas abiertas" value={report ? report.totals.assigned : '—'} hint="Pendientes de cerrar" icon={ListChecks} tone="violet" />
+        {report?.isToday !== false && (
+          <StatCard label="Asignadas abiertas" value={report ? report.totals.assigned : '—'} hint="Pendientes de cerrar" icon={ListChecks} tone="violet" />
+        )}
       </div>
 
       {report && report.timeSource !== 'tempo' && (
@@ -342,12 +348,12 @@ export default function Activity() {
       <section className="card overflow-hidden">
         <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-wrap gap-1">
-            {TABS.map((item) => (
+            {tabs.map((item) => (
               <button
                 key={item.id}
                 onClick={() => setTab(item.id)}
                 className={`rounded-lg px-3 py-2 text-sm font-semibold transition ${
-                  tab === item.id ? 'bg-blue-50 text-blue-700' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800'
+                  currentTab === item.id ? 'bg-blue-50 text-blue-700' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800'
                 }`}
               >
                 {item.label} <span className="ml-1 text-xs font-normal text-slate-400">{counts[item.id]}</span>
@@ -365,7 +371,7 @@ export default function Activity() {
           </div>
         </div>
 
-        {tab === 'assigned' && sprintGroups.length > 0 ? (
+        {currentTab === 'assigned' && sprintGroups.length > 0 ? (
           <div>
             {sprintGroups.map((group) => (
               <div key={group.name || 'sin-sprint'} className="border-t border-slate-200 first:border-t-0">
@@ -403,9 +409,9 @@ export default function Activity() {
           empty={
             loading
               ? 'Cargando…'
-              : tab === 'pending'
+              : currentTab === 'pending'
                 ? 'Todo lo que has tocado tiene horas imputadas.'
-                : tab === 'assigned'
+                : currentTab === 'assigned'
                   ? report?.assignedFailed
                     ? 'Esta instancia no permitió consultar las asignadas.'
                     : 'No tienes incidencias asignadas abiertas.'

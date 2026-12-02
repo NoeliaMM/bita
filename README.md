@@ -86,7 +86,7 @@ Las demás filas pueden no mostrar nada, y es normal: si imputas en bloque (cinc
 
 - Cada registro se puede **editar** (horas, minutos, descripción) y, si lo creó Bita, **borrar**.
 - Si solo hay un registro, el diálogo se abre directamente en edición.
-- Al guardar se lee el worklog actual antes de reescribirlo, para no perder hora de inicio, atributos ni facturación.
+- Al guardar se lee el worklog actual antes de reescribirlo, para no perder hora de inicio ni atributos. La facturación se reenvía para conservarla; si tu cuenta no puede fijarla y Tempo responde `403`, se reintenta sin ese campo: editar horas o descripción no puede depender de un permiso que no tienes.
 
 - Antes de escribir se consulta Tempo: si la incidencia ya tiene tiempo ese día, pide confirmación explícita (no bloquea, avisa).
 - Cada worklog creado se anota en `data/worklogs-log.json` con su `tempoWorklogId`.
@@ -113,6 +113,8 @@ La campana de la cabecera cuenta también las tareas que un compañero te ha asi
 Jira no tiene filtro «asignada por», así que se prefiltra con `assignee = currentUser() AND updated >= -2d` —asignar actualiza la incidencia— y la certeza sale del `changelog`: una entrada de `assignee` con `to` = tu cuenta y autor distinto de ti. Si te la asignas tú, no avisa. No hay botón de «marcar como leído»: «nueva» significa «en las últimas 48 horas» y se apaga solo.
 
 La pestaña **Asignadas** se agrupa por sprint: primero el activo, después el resto por volumen de trabajo, y el backlog (`Sin sprint`) al final.
+
+Esa pestaña es **la cola abierta de hoy**, no un histórico: al consultar un día pasado desaparece, junto con su tarjeta. Jira no guarda «lo que tenía asignado aquel día», y sin reconstruir el changelog cualquier otra cosa sería inventada.
 
 ### Pendientes
 

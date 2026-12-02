@@ -274,3 +274,15 @@ Detalle observado al medir: había sugerencias de **menos de un minuto** que se 
 **L97 (usuario, literal)** — "dale otro aspecto al badge de FOR-XXX es demasiado tosco o quita el badge y marca como un panel"
 
 **L98** — La clave deja de ser una píldora (fondo azul, texto 11 px en negrita y anillo) y pasa a ser **cabecera de panel**: texto semibold `slate-800`, barra izquierda de 4 px que solo se enciende cuando esa incidencia es la activa, punto azul junto a la clave activa y contador a la derecha en `tabular-nums`. Sigue siendo un botón que fija la incidencia activa. Razón: una píldora compite con el contenido y se lee como un aviso; una cabecera identifica la sección. Build correcto.
+
+**L99 (usuario, literal)** — "revisa porque si me voy a un día de actividad pasado, me salen tareas que he creado hoy"
+
+**L100 — no era un filtro roto, era una consulta sin fecha**. `findAssignedIssues()` lanza `assignee = currentUser() AND statusCategory != Done`, que es la cola **abierta ahora**: al mirar el 27/11 se colaban las tareas creadas hoy. `buildDailyReport` solo pide esa cola cuando `localDateOf() === date`; en un día pasado el informe se queda con lo que pasó ese día (tocadas + registradas). El payload expone `isToday` y la UI esconde la pestaña Asignadas y su tarjeta, con la rejilla a 3 columnas. Real: 01/12 → 25 filas con 18 solo-asignadas; 27/11 → 32 filas y 0 asignadas; 20/11 → 79 y 0. `54/54` y build correcto.
+
+**L101** — Efecto colateral detectado por los tests: tres casos usaban `DATE` (día pasado) esperando ver la cola de asignadas. Se pasan a `TODAY`, y el test de la ventana abierta ahora consulta siempre el día de hoy variando solo cuándo entró en DOING, que es el escenario real.
+
+**L102 (usuario, literal)** — "me da este error al intentar actualizar un registro de tiempo: Tempo PUT /worklogs/7899 fallo (HTTP 403): El usuario no tiene permiso para establecer horas facturables en el espacio de destino"
+
+**L103** — Causa: el PUT reenviaba `billableSeconds` copiado del worklog actual (L47) para no perder la facturación al reescribir. Su cuenta **lee** ese campo pero no puede **fijarlo**, así que Tempo rechaza el PUT entero por ese motivo. Ahora se intenta con el campo y, si el error menciona facturables/billable, se reintenta una vez sin él. Verificado en solo lectura sobre el worklog real `7899`: tiene `billableSeconds: 15000` y el autor es la usuaria, así que el GET funciona y el fallo era exclusivamente el campo.
+
+**L104** — Segundo defecto de la misma familia, encontrado al revisar: Tempo devuelve `attributes` como `{ self, values }`, no como array, así que `Array.isArray(current.attributes)` era siempre falso y los atributos se perdían al editar sin avisar. Ahora se aceptan las dos formas (`values` incluido) y se envía el array que espera el PUT. `56/56` y build correcto.

@@ -278,8 +278,14 @@ export async function buildDailyReport({
   startTime = DEFAULT_START_TIME,
 }) {
   const me = await jira.getMyself()
+  const isToday = localDateOf() === date
   const touched = await jira.findTouchedIssues(date, me.accountId)
-  const assigned = await jira.findAssignedIssues()
+  // Las asignadas son la cola abierta AHORA: no existe un "asignadas de aquel
+  // dia" sin reconstruir el changelog. En un dia pasado no se piden, o
+  // aparecerian tareas creadas hoy en la vista de ayer.
+  const assigned = isToday
+    ? await jira.findAssignedIssues()
+    : { issues: [], jql: '', failed: false }
 
   const containers = containerTypes instanceof Set ? containerTypes : new Set(containerTypes)
   const containerKeys = new Set([...containers].map((item) => item.toLowerCase()))
@@ -419,7 +425,6 @@ export async function buildDailyReport({
   // en la propia tarea ese dia; no compara con otras tareas ni con historicos.
   // Si la tarea es suya, sigue activa y el informe es de hoy, el ultimo cambio
   // queda abierto y se cuenta hasta ahora.
-  const isToday = localDateOf() === date
   const now = isToday ? new Date().toISOString() : null
   const targetMinutes = Math.round(targetSecondsFor(date, hours) / 60)
   const maxOpenMinutes = targetMinutes > 0 ? targetMinutes : SUGGESTION_MAX_OPEN_MINUTES
@@ -506,6 +511,7 @@ export async function buildDailyReport({
     assignedFailed: Boolean(assigned.failed),
     containerTypes: [...containers],
     excludedContainers: allRows.length - visible.length,
+    isToday,
     timeSource: tempo ? 'tempo' : 'unavailable',
     suggestion,
     target: { seconds: targetSecondsFor(date, hours), weekday: weekdayOf(date) },

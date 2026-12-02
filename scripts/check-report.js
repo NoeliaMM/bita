@@ -66,6 +66,12 @@ function startStub(routes) {
 
 const ME = { accountId: 'acc-me', displayName: 'Noelia' }
 const DATE = '2026-11-27'
+const localToday = () => {
+  const now = new Date()
+  const pad = (value) => String(value).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+const TODAY = localToday()
 const ISSUE = {
   id: '1001',
   key: 'FOR-1',
@@ -205,7 +211,7 @@ await check('agrega el tiempo de Tempo por incidencia, incluidas las no tocadas'
   try {
     const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
     const tempo = createTempoClient({ token: 'tempo-token', baseUrl: stub.baseUrl })
-    const report = await buildDailyReport({ jira, tempo, date: DATE })
+    const report = await buildDailyReport({ jira, tempo, date: TODAY })
 
     assert.equal(report.timeSource, 'tempo')
     assert.equal(report.siteUrl, stub.baseUrl)
@@ -250,7 +256,7 @@ await check('sin Tempo avisa y deja el tiempo sin calcular', async () => {
   })
   try {
     const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
-    const report = await buildDailyReport({ jira, date: DATE })
+    const report = await buildDailyReport({ jira, date: TODAY })
     assert.equal(report.timeSource, 'unavailable')
     assert.equal(report.totals.mySeconds, 0)
     assert.equal(report.rows.length, 1)
@@ -303,7 +309,7 @@ await check('oculta tareas padre sin tiempo y conserva las que llevan horas', as
   try {
     const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
     const tempo = createTempoClient({ token: 'tt', baseUrl: stub.baseUrl })
-    const report = await buildDailyReport({ jira, tempo, date: DATE })
+    const report = await buildDailyReport({ jira, tempo, date: TODAY })
 
     assert.equal(report.rows.some((row) => row.key === 'FOR-3'), false, 'la HU sin tiempo debe ocultarse')
     assert.equal(report.rows.some((row) => row.key === 'FOR-5'), true, 'la HU con horas debe quedarse')
@@ -1455,7 +1461,9 @@ await check('una tarea en DOING movida hoy ya sugiere tiempo, aunque no la toque
     })
     try {
       const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
-      const report = await buildDailyReport({ jira, date: statusDate.slice(0, 10) })
+      // Siempre se consulta HOY: la cola de asignadas solo existe para hoy.
+      // Lo que varia es cuando entro en DOING.
+      const report = await buildDailyReport({ jira, date: TODAY })
       return report.rows.find((row) => row.key === 'FOR-1')
     } finally {
       await stub.close()
@@ -1467,6 +1475,7 @@ await check('una tarea en DOING movida hoy ya sugiere tiempo, aunque no la toque
   assert.equal(recent.suggestion.openMinutes >= 29, true)
 
   const stale = await run(stampFor(3 * 24 * 60))
+  assert.ok(stale, 'la tarea sigue en la cola de hoy')
   assert.equal(stale.suggestedSeconds, 0, 'si entro en DOING hace dias no se cuenta')
 })
 
@@ -1637,6 +1646,129 @@ await check('solo se avisa de lo que no se habia visto', async () => {
     'solo el que acaba de llegar',
   )
   assert.deepEqual(pickFresh(seen, []), [])
+})
+
+await check('en un dia pasado no se cuelan las asignadas de hoy', async () => {
+  let assignedQueries = 0
+  const CREATED_TODAY = {
+    id: '1001',
+    key: 'FOR-1',
+    fields: {
+      summary: 'Creada hoy',
+      issuetype: { name: 'Desarrollo' },
+      status: { name: 'TO DO', statusCategory: { key: 'new' } },
+      assignee: { accountId: 'acc-me', displayName: 'Noelia' },
+    },
+  }
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': (ctx) => {
+      if (ctx.body.jql.includes('statusCategory')) {
+        assignedQueries += 1
+        return { status: 200, body: { issues: [CREATED_TODAY] } }
+      }
+      return { status: 200, body: { issues: [] } }
+    },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+
+    const past = await buildDailyReport({ jira, date: DATE })
+    assert.equal(past.isToday, false)
+    assert.equal(assignedQueries, 0, 'no se consulta la cola abierta de hoy')
+    assert.equal(past.rows.length, 0, 'una tarea creada hoy no aparece en la vista de ayer')
+
+    const today = await buildDailyReport({ jira, date: TODAY })
+    assert.equal(today.isToday, true)
+    assert.equal(assignedQueries, 1, 'hoy si se consulta')
+    assert.equal(today.rows.length, 1)
+    assert.equal(today.rows[0].assigned, true)
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('edita el worklog aunque el token no pueda fijar facturacion', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bita-'))
+  const ledger = createLedger(join(dir, 'ledger.json'))
+  const calls = []
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'GET /worklogs/9003': {
+      status: 200,
+      body: {
+        tempoWorklogId: 9003,
+        startDate: DATE,
+        startTime: '09:00:00',
+        timeSpentSeconds: 3600,
+        billableSeconds: 3600,
+        description: 'antes',
+      },
+    },
+    'PUT /worklogs/9003': (ctx) => {
+      calls.push(ctx.body)
+      if ('billableSeconds' in ctx.body) {
+        return {
+          status: 403,
+          body: { errors: [{ message: 'El usuario no tiene permiso para establecer horas facturables en el espacio de destino' }] },
+        }
+      }
+      return { status: 200, body: { ...ctx.body, tempoWorklogId: 9003 } }
+    },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const tempo = createTempoClient({ token: 't', baseUrl: stub.baseUrl })
+    const handler = createApiHandler({ services: { jira, tempo, ledger } })
+
+    const res = mockResponse()
+    await handler(mockRequest('PUT', '/api/worklogs/9003', { seconds: 1800, description: 'después' }), res)
+    assert.equal(res.statusCode, 200, JSON.parse(res.body).error ?? '')
+    assert.equal(calls.length, 2, 'reintenta una sola vez')
+    assert.equal(calls[0].billableSeconds, 3600, 'el primer intento conserva la facturacion')
+    assert.equal('billableSeconds' in calls[1], false, 'el reintento no la manda')
+    assert.equal(calls[1].timeSpentSeconds, 1800, 'las horas si se guardan')
+    assert.equal(calls[1].description, 'después')
+  } finally {
+    await stub.close()
+  }
+})
+
+await check('conserva los atributos cuando Tempo los devuelve anidados', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bita-'))
+  const ledger = createLedger(join(dir, 'ledger.json'))
+  const calls = []
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'GET /worklogs/9004': {
+      status: 200,
+      body: {
+        tempoWorklogId: 9004,
+        startDate: DATE,
+        startTime: '08:30:00',
+        timeSpentSeconds: 3600,
+        billableSeconds: 3600,
+        description: 'antes',
+        attributes: { self: 'https://api.eu.tempo.io/4/worklogs/9004/work-attribute-values', values: [{ key: '_Horasfacturadas_', value: '2' }] },
+      },
+    },
+    'PUT /worklogs/9004': (ctx) => {
+      calls.push(ctx.body)
+      return { status: 200, body: { ...ctx.body, tempoWorklogId: 9004 } }
+    },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const tempo = createTempoClient({ token: 't', baseUrl: stub.baseUrl })
+    const handler = createApiHandler({ services: { jira, tempo, ledger } })
+
+    const res = mockResponse()
+    await handler(mockRequest('PUT', '/api/worklogs/9004', { seconds: 1800 }), res)
+    assert.equal(res.statusCode, 200)
+    assert.deepEqual(calls[0].attributes, [{ key: '_Horasfacturadas_', value: '2' }], 'no se pierden los valores')
+  } finally {
+    await stub.close()
+  }
 })
 
 const failed = results.filter((result) => !result.ok)

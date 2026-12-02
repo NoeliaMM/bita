@@ -515,11 +515,27 @@ export function createApiHandler({ loadReportImpl = loadReport, services = null 
         if (current?.billableSeconds !== undefined && current?.billableSeconds !== null) {
           body.billableSeconds = current.billableSeconds
         }
-        if (Array.isArray(current?.attributes) && current.attributes.length > 0) {
-          body.attributes = current.attributes
+        // Tempo devuelve `attributes` como { self, values } y en el PUT espera
+        // el array. Se aceptan las dos formas para no perder los valores.
+        const attributeValues = Array.isArray(current?.attributes)
+          ? current.attributes
+          : Array.isArray(current?.attributes?.values) ? current.attributes.values : []
+        if (attributeValues.length > 0) {
+          body.attributes = attributeValues
         }
 
-        await tempo.updateWorklog(id, body)
+        try {
+          await tempo.updateWorklog(id, body)
+        } catch (error) {
+          // El token puede leer las horas facturables pero no fijarlas, y
+          // Tempo rechaza el PUT entero por ese campo. Se reintenta sin el:
+          // editar horas o descripcion no debe depender de ese permiso.
+          const canRetry = body.billableSeconds !== undefined
+            && /facturabl|billable/i.test(String(error?.message ?? ''))
+          if (!canRetry) throw error
+          delete body.billableSeconds
+          await tempo.updateWorklog(id, body)
+        }
         ledger.update(id, { seconds, description })
         reportCache.clear()
         sendJson(res, 200, { worklog: { id, seconds, description } })
