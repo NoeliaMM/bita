@@ -98,7 +98,9 @@ Las demás filas pueden no mostrar nada, y es normal: si imputas en bloque (cinc
 
 ### Radar
 
-La pantalla **Radar** lista los comentarios de Jira de los últimos 14 días donde te nombran de verdad. Arriba aparecen además las asignaciones de las últimas 48 horas, con quién te las pasó y un enlace directo a **Mi actividad → Asignadas**. No se fía de una búsqueda de texto: descarga cada comentario y comprueba que el nodo `mention` del ADF apunta a tu `accountId`. Un comentario tuyo no cuenta.
+La pantalla **Radar** lista los comentarios de Jira de los últimos 14 días donde te nombran de verdad. Arriba aparecen además las asignaciones de las últimas 48 horas, con quién te las pasó, el título de la tarea y un enlace **Ver** que la abre en Jira.
+
+Los dos bloques —asignaciones y menciones— comparten la misma forma: cabecera azul con el contador y cuerpo blanco con las filas. No se fía de una búsqueda de texto: descarga cada comentario y comprueba que el nodo `mention` del ADF apunta a tu `accountId`. Un comentario tuyo no cuenta.
 
 Se revisa **cada minuto** en segundo plano, desde cualquier pantalla, y también al volver a la pestaña. Cuando entra una mención nueva aparece un aviso abajo a la derecha y un contador rojo en la campana y en el menú lateral.
 

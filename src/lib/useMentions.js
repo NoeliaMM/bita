@@ -87,6 +87,7 @@ export function useMentions({ intervalMs = POLL_MS, enabled = true } = {}) {
   const [state, setState] = useState({
     mentions: [],
     assignments: [],
+    siteUrl: '',
     initial: true,
     refreshing: false,
     error: '',
@@ -147,6 +148,7 @@ export function useMentions({ intervalMs = POLL_MS, enabled = true } = {}) {
       assignmentsPatch = (current) => ({
         assignments: mergeAssignments(current.assignments, incoming),
         freshAssignments: fresh,
+        siteUrl: assignmentsResult.value.siteUrl || current.siteUrl,
       })
     } else {
       assignmentError = assignmentsResult.reason?.message || String(assignmentsResult.reason)
