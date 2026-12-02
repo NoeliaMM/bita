@@ -209,6 +209,7 @@ function toRow(issue, containers) {
     remainingSeconds: Number(issue.fields?.timeestimate ?? 0) || 0,
     suggestedSeconds: 0,
     suggestion: emptySuggestion(),
+    pinned: false,
     sprint: null,
   }
 }
@@ -356,12 +357,21 @@ export async function buildDailyReport({
           remainingSeconds: 0,
           suggestedSeconds: 0,
           suggestion: emptySuggestion(),
+          pinned: false,
           sprint: null,
         }
     row.logged = true
     row.mySeconds += sumSeconds(entries)
     row.entries += entries.length
     if (!issue) rows.set(id, row)
+  }
+
+  // La Daily del sprint en curso se fija arriba aunque hoy no se impute en ella.
+  try {
+    const daily = await jira.findSprintDaily?.()
+    if (daily) upsert(daily).pinned = true
+  } catch {
+    // Sin Daily el informe sigue igual.
   }
 
   // La actividad se lee de TODO lo tocado, contenedores incluidos: una edicion
@@ -492,6 +502,8 @@ export async function buildDailyReport({
   }
 
   visible.sort((a, b) => {
+    // Lo fijado, siempre arriba.
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1
     // Lo del usuario primero. Lo asignado a otras personas o sin asignar queda
     // al final: sigue visible, pero deja de estorbar en lo que le importa.
     if (a.isMine !== b.isMine) return a.isMine ? -1 : 1

@@ -1771,6 +1771,63 @@ await check('conserva los atributos cuando Tempo los devuelve anidados', async (
   }
 })
 
+await check('la Daily del sprint en curso se fija arriba', async () => {
+  const STRUCTURE_FUTURE = {
+    id: '900',
+    key: 'FOR-90',
+    fields: { summary: 'Sprint 10.0', issuetype: { name: 'Estructura Sprint' }, status: { name: 'PENDING', statusCategory: { key: 'new' } } },
+  }
+  const STRUCTURE_ACTIVE = {
+    id: '909',
+    key: 'FOR-9',
+    fields: { summary: 'Sprint 9.10', issuetype: { name: 'Estructura Sprint' }, status: { name: 'DOING', statusCategory: { key: 'indeterminate' } } },
+  }
+  const DAILY = {
+    id: '1010',
+    key: 'FOR-10',
+    fields: {
+      summary: 'Daily Sprint 9.10',
+      issuetype: { name: 'Daily' },
+      status: { name: 'DOING', statusCategory: { key: 'indeterminate' } },
+      parent: { key: 'FOR-9' },
+    },
+  }
+  const TOUCHED = {
+    id: '1001',
+    key: 'FOR-1',
+    fields: {
+      summary: 'Tocada hoy',
+      issuetype: { name: 'Desarrollo' },
+      status: { name: 'DOING', statusCategory: { key: 'indeterminate' } },
+      assignee: { accountId: 'acc-me', displayName: 'Noelia' },
+    },
+  }
+  const stub = await startStub({
+    'GET /rest/api/3/myself': { status: 200, body: ME },
+    'POST /rest/api/3/search/jql': (ctx) => {
+      const jql = ctx.body.jql
+      if (jql.includes('Estructura Sprint')) return { status: 200, body: { issues: [STRUCTURE_FUTURE, STRUCTURE_ACTIVE] } }
+      if (jql.includes('issuetype = "Daily"')) {
+        return { status: 200, body: { issues: jql.includes('parent = FOR-9') ? [DAILY] : [] } }
+      }
+      if (jql.includes('updatedBy')) return { status: 200, body: { issues: [TOUCHED] } }
+      if (jql.includes('statusCategory')) return { status: 200, body: { issues: [] } }
+      return { status: 200, body: { issues: [] } }
+    },
+  })
+  try {
+    const jira = createJiraClient({ baseUrl: stub.baseUrl, email: '', token: 't' })
+    const report = await buildDailyReport({ jira, date: TODAY })
+
+    assert.equal(report.rows[0].key, 'FOR-10', 'la Daily va la primera aunque no sea suya')
+    assert.equal(report.rows[0].pinned, true)
+    assert.equal(report.rows[1].key, 'FOR-1', 'el resto mantiene su orden')
+    assert.equal(report.rows[1].pinned, false)
+  } finally {
+    await stub.close()
+  }
+})
+
 const failed = results.filter((result) => !result.ok)
 for (const result of results) {
   console.log(`${result.ok ? 'PASS' : 'FAIL'} ${result.name}${result.ok ? '' : ` => ${result.message}`}`)

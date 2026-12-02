@@ -239,6 +239,36 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
   }
 
   /**
+   * La Daily del sprint en curso: la subtarea `Daily` que cuelga de la
+   * Estructura Sprint que esta en progreso. Las subtareas no llevan sprint
+   * propio, asi que hay que llegar por el padre.
+   */
+  async function findSprintDaily() {
+    const fields = await withSprint([...ISSUE_FIELDS])
+    const structures = await search(
+      'issuetype = "Estructura Sprint" AND sprint in openSprints() ORDER BY updated DESC',
+      { fields, maxResults: 10 },
+    )
+    if (!structures.ok) return null
+
+    // La del sprint actual esta en curso; las futuras y las cerradas no.
+    const rank = (issue) => {
+      const category = issue.fields?.status?.statusCategory?.key
+      if (category === 'indeterminate') return 0
+      return category === 'done' ? 2 : 1
+    }
+    const candidates = (structures.issues ?? [])
+      .filter((issue) => rank(issue) < 2)
+      .sort((a, b) => rank(a) - rank(b))
+
+    for (const structure of candidates) {
+      const dailies = await search(`parent = ${structure.key} AND issuetype = "Daily"`, { fields, maxResults: 5 })
+      if (dailies.ok && dailies.issues?.length) return dailies.issues[0]
+    }
+    return null
+  }
+
+  /**
    * Latest change of assignee on this issue that put it on `accountId` and was
    * made by someone else. Jira has no "assigned by" filter, so this is the only
    * honest way to know a colleague handed work over.
@@ -436,6 +466,7 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
     findAssignedIssues,
     findRecentAssignments,
     findChildrenOfParents,
+    findSprintDaily,
     getAssignmentChange,
     getFieldIdByName,
     sprintOf,

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Activity as ActivityIcon, AlarmClock, AlarmClockPlus, AlertTriangle, Clock3, ExternalLink, ListChecks, RefreshCw, Search } from 'lucide-react'
+import { Activity as ActivityIcon, AlarmClock, AlarmClockPlus, AlertTriangle, Clock3, ExternalLink, ListChecks, Pin, RefreshCw, Search } from 'lucide-react'
 import ImputeDialog from '../components/ImputeDialog'
 import StatCard from '../components/StatCard'
 import { localDateString } from '../lib/dates'
@@ -99,6 +99,11 @@ function IssueTable({ rows, siteUrl, empty, onImpute, assignmentsByKey }) {
               <td className="px-4 py-3"><KeyCell row={row} siteUrl={siteUrl} /></td>
               <td className="px-4 py-3">
                 <div className="flex items-center gap-2">
+                  {row.pinned && (
+                    <span title="Fijada: la Daily del sprint actual" className="shrink-0 text-amber-500">
+                      <Pin size={13} className="rotate-45" />
+                    </span>
+                  )}
                   {assignmentsByKey?.has(row.key) && (
                     <span
                       title={describeAssignment(assignmentsByKey.get(row.key))}
@@ -230,10 +235,11 @@ export default function Activity() {
 
   const { worked, pending, assigned } = useMemo(() => {
     if (!report) return { worked: [], pending: [], assigned: [] }
-    const allWorked = report.rows.filter(workedToday)
+    // La tarea fijada (la Daily del sprint) aparece siempre, impute o no.
+    const allWorked = report.rows.filter((row) => workedToday(row) || row.pinned)
     return {
       worked: allWorked,
-      pending: allWorked.filter((row) => row.mySeconds === 0),
+      pending: allWorked.filter((row) => row.mySeconds === 0 && row.touched),
       assigned: report.rows.filter((row) => isOpenAssigned(row) && !workedToday(row)),
     }
   }, [report])
