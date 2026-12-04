@@ -332,3 +332,7 @@ Detalle observado al medir: había sugerencias de **menos de un minuto** que se 
 **L124 (usuario, literal)** — "cambia esta descripcion para que refleje bien lo que se muestra en radar Comentarios de Jira donde te nombran. Se revisan automáticamente cada 15 minutos."
 
 **L125 — fallo mio, detectado por el usuario**: al renombrar la pantalla a Radar (L84) dije que cambiaba el subtítulo, pero el `replace` no encontró la cadena —tenía el texto en otra línea— y falló en silencio. El título sí cambió; la descripción se quedó diciendo «Comentarios… cada 15 minutos», que además era falso desde que el sondeo pasó a 60 s. Ahora: «Comentarios de Jira donde te nombran y tareas que un compañero te acaba de asignar. Se revisa cada minuto en segundo plano.» Lección: con `str.replace` en Python, verificar que la cadena existe (`assert`) antes de dar el cambio por hecho.
+
+**L126 (usuario, literal)** — "añade que si hago doble click en la fila de una tarea de las que están en curso hoy, pueda pasarla arriba"
+
+**L127** — Doble clic en una fila del cajón la promociona a la actividad del día sin tocar Jira ni Tempo: es estado de interfaz, `localStorage` (`bita.activity.promoted`) con una entrada por fecha, podada a los 10 días. La fila sube a *Trabajado* con una flecha y su tooltip; doble clic sobre ella la devuelve. Se corta la propagación del doble clic en el botón del reloj para que abrir el diálogo no promocione de paso. `60/60` y build correcto.

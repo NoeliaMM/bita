@@ -72,6 +72,8 @@ La celda se recorta por ancho; el **tooltip** añade el recorrido de estados: `1
 
 **Tareas en curso:** las asignadas a ti en `DOING` que hoy no has tocado no se mezclan con la actividad del día. Viven en un cajón plegado, **En curso sin tocar hoy**, al final de la tabla de *Trabajado*, con su reloj para imputar. En cuanto les imputas tiempo dejan el cajón y suben a la actividad del día. Al día siguiente vuelven a bajar si no las has tocado.
 
+**Doble clic** en una de esas filas la sube a mano sin imputar nada, para tenerla arriba mientras trabajas; doble clic en la fila ya subida la devuelve al cajón. La promoción se recuerda por día y se marca con una flecha.
+
 **Orden del listado:** después, primero lo tuyo y luego lo asignado a otras personas o sin asignar. No se oculta nada —siguen ahí, con el nombre del asignado junto al título— pero queda fuera del camino principal.
 
 ### Imputar horas en Tempo

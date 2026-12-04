@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Activity as ActivityIcon, AlarmClock, AlarmClockPlus, AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, Clock3, ExternalLink, ListChecks, Pin, RefreshCw, Search } from 'lucide-react'
+import { Activity as ActivityIcon, AlarmClock, AlarmClockPlus, AlertTriangle, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Clock3, ExternalLink, ListChecks, Pin, RefreshCw, Search } from 'lucide-react'
 import ImputeDialog from '../components/ImputeDialog'
 import StatCard from '../components/StatCard'
 import { localDateString, shiftDate } from '../lib/dates'
@@ -18,6 +18,31 @@ const SPRINT_DOT = {
   active: 'bg-blue-500',
   future: 'bg-amber-400',
   closed: 'bg-slate-300',
+}
+
+const PROMOTED_KEY = 'bita.activity.promoted'
+
+function readPromoted(date) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PROMOTED_KEY) ?? '{}')
+    const list = raw?.[date]
+    return new Set(Array.isArray(list) ? list : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function writePromoted(date, keys) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PROMOTED_KEY) ?? '{}')
+    const next = { ...(raw && typeof raw === 'object' ? raw : {}), [date]: [...keys] }
+    // Solo los ultimos 10 dias: es un atajo del dia, no un historico.
+    const keep = Object.keys(next).sort().slice(-10)
+    const pruned = Object.fromEntries(keep.map((key) => [key, next[key]]))
+    localStorage.setItem(PROMOTED_KEY, JSON.stringify(pruned))
+  } catch {
+    // Sin localStorage la promocion dura lo que dure la sesion.
+  }
 }
 
 const SPRINT_ACCENT = {
@@ -78,7 +103,7 @@ function suggestionTitle(row) {
   return `Tiempo entre tus cambios de estado: ${parts.join(' · ')}${capped}`
 }
 
-function IssueTable({ rows, siteUrl, empty, onImpute, assignmentsByKey }) {
+function IssueTable({ rows, siteUrl, empty, onImpute, assignmentsByKey, onRowDoubleClick, promotedKeys }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full min-w-[820px] table-fixed text-left text-sm">
@@ -95,10 +120,22 @@ function IssueTable({ rows, siteUrl, empty, onImpute, assignmentsByKey }) {
         </thead>
         <tbody className="divide-y divide-slate-100">
           {rows.map((row) => (
-            <tr key={row.id} className="hover:bg-slate-50/70">
+            <tr
+              key={row.id}
+              onDoubleClick={() => onRowDoubleClick?.(row)}
+              className={`hover:bg-slate-50/70 ${onRowDoubleClick ? 'cursor-pointer' : ''}`}
+            >
               <td className="px-4 py-3"><KeyCell row={row} siteUrl={siteUrl} /></td>
               <td className="px-4 py-3">
                 <div className="flex items-center gap-2">
+                  {promotedKeys?.has(row.key) && (
+                    <span
+                      title="Movida a mano desde En curso · doble clic para devolverla"
+                      className="shrink-0 text-slate-400"
+                    >
+                      <ArrowUp size={13} />
+                    </span>
+                  )}
                   {row.pinned && (
                     <span title="Fijada: la Daily del sprint actual" className="shrink-0 text-amber-500">
                       <Pin size={13} className="rotate-45" />
@@ -144,6 +181,7 @@ function IssueTable({ rows, siteUrl, empty, onImpute, assignmentsByKey }) {
                 <div className="flex flex-col items-start gap-0.5">
                   <button
                     onClick={() => onImpute?.(row)}
+                    onDoubleClick={(event) => event.stopPropagation()}
                     title={row.mySeconds ? 'Editar el tiempo de hoy' : 'Imputar tiempo hoy'}
                     aria-label={`${row.mySeconds ? 'Editar' : 'Imputar'} el tiempo de ${row.key}`}
                     className="inline-flex items-center gap-1 rounded-lg px-1 py-1 font-semibold transition hover:bg-blue-50 active:scale-95"
@@ -220,9 +258,24 @@ export default function Activity() {
   const [date, setDate] = useState(localDateString())
   const [query, setQuery] = useState('')
   const [searchParams] = useSearchParams()
+  const [promoted, setPromoted] = useState(() => new Set())
   const [tab, setTab] = useState(searchParams.get('tab') === 'asignadas' ? 'assigned' : 'worked')
   const [imputing, setImputing] = useState(null)
   const { report, error, loading, refreshing, reload } = useDailyReport(date)
+
+  useEffect(() => {
+    setPromoted(readPromoted(date))
+  }, [date])
+
+  function promote(key, on) {
+    setPromoted((current) => {
+      const next = new Set(current)
+      if (on) next.add(key)
+      else next.delete(key)
+      writePromoted(date, next)
+      return next
+    })
+  }
   const { assignments } = useMentionsContext()
   const assignmentsByKey = useMemo(
     () => new Map((assignments ?? []).map((item) => [item.key, item])),
@@ -237,14 +290,14 @@ export default function Activity() {
     if (!report) return { worked: [], pending: [], assigned: [] }
     // La actividad del dia: tocadas, registradas y la fijada. Las de DOING sin
     // tocar van aparte, en un cajon plegado, para no mezclarse con el dia.
-    const allWorked = report.rows.filter((row) => workedToday(row) || row.pinned)
+    const allWorked = report.rows.filter((row) => workedToday(row) || row.pinned || promoted.has(row.key))
     return {
       worked: allWorked,
       // "Sin imputar" sigue significando "tocada sin horas".
       pending: allWorked.filter((row) => row.mySeconds === 0 && row.touched),
       assigned: report.rows.filter((row) => isOpenAssigned(row) && !workedToday(row)),
     }
-  }, [report])
+  }, [report, promoted])
 
   const visible = useMemo(() => {
     const source = currentTab === 'pending' ? pending : currentTab === 'assigned' ? assigned : worked
@@ -261,11 +314,11 @@ export default function Activity() {
   // Tareas suyas en curso que hoy no has tocado: aparte, plegadas y a mano.
   const progress = useMemo(() => {
     if (!report) return []
-    const rows = report.rows.filter((row) => isInProgress(row) && !workedToday(row))
+    const rows = report.rows.filter((row) => isInProgress(row) && !workedToday(row) && !promoted.has(row.key))
     const needle = query.trim().toLowerCase()
     if (!needle) return rows
     return rows.filter((row) => `${row.key} ${row.summary} ${row.status}`.toLowerCase().includes(needle))
-  }, [report, query])
+  }, [report, query, promoted])
   const [showProgress, setShowProgress] = useState(false)
 
   const counts = { worked: worked.length, pending: pending.length, assigned: assigned.length }
@@ -443,7 +496,11 @@ export default function Activity() {
           rows={visible}
           siteUrl={report?.siteUrl}
           assignmentsByKey={assignmentsByKey}
+          promotedKeys={promoted}
           onImpute={setImputing}
+          onRowDoubleClick={(row) => {
+            if (promoted.has(row.key)) promote(row.key, false)
+          }}
           empty={
             loading
               ? 'Cargando…'
@@ -464,6 +521,7 @@ export default function Activity() {
               type="button"
               onClick={() => setShowProgress((value) => !value)}
               aria-expanded={showProgress}
+              title="Doble clic en una fila para subirla a la actividad del día"
               className="flex w-full items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/60 px-4 py-3 text-left transition hover:bg-slate-100"
             >
               <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-600">
@@ -480,6 +538,7 @@ export default function Activity() {
                 siteUrl={report?.siteUrl}
                 assignmentsByKey={assignmentsByKey}
                 onImpute={setImputing}
+                onRowDoubleClick={(row) => promote(row.key, true)}
               />
             )}
           </>
