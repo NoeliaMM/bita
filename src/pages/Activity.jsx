@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Activity as ActivityIcon, AlarmClock, AlarmClockPlus, AlertTriangle, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Clock3, ExternalLink, ListChecks, Pin, RefreshCw, Search } from 'lucide-react'
+import { Activity as ActivityIcon, AlarmClock, AlarmClockPlus, AlertTriangle, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Clock3, ExternalLink, ListChecks, Pin, RefreshCw, Search, StickyNote } from 'lucide-react'
 import ImputeDialog from '../components/ImputeDialog'
+import TaskNoteDialog from '../components/TaskNoteDialog'
 import StatCard from '../components/StatCard'
 import { localDateString, shiftDate } from '../lib/dates'
 import { useDailyReport } from '../lib/useDailyReport'
-import { STATUS_TONE, describeAssignment, formatDuration, groupBySprint, isInProgress, isOpenAssigned, originLabel, statusTone, workedToday } from '../lib/activityView'
+import { STATUS_TONE, describeAssignment, elapsedSinceWorkdayStart, formatDuration, groupBySprint, isInProgress, isOpenAssigned, originLabel, statusTone, workedToday } from '../lib/activityView'
 import { useMentionsContext } from '../lib/MentionsProvider'
 
 const TABS = [
@@ -81,6 +82,12 @@ function KeyCell({ row, siteUrl }) {
 
 function suggestionTitle(row) {
   const suggestion = row.suggestion ?? {}
+  if (suggestion.mode === 'promoted') {
+    const cap = suggestion.capped
+      ? ` · recortado a lo que queda de jornada (${formatDuration(suggestion.remaining)})`
+      : ''
+    return `Desde el inicio de la jornada (${suggestion.startTime}) hasta ahora${cap}`
+  }
   if (suggestion.mode === 'span') {
     const from = String(suggestion.from ?? '').slice(11, 16)
     const to = suggestion.to ? String(suggestion.to).slice(11, 16) : 'ahora'
@@ -103,7 +110,7 @@ function suggestionTitle(row) {
   return `Tiempo entre tus cambios de estado: ${parts.join(' · ')}${capped}`
 }
 
-function IssueTable({ rows, siteUrl, empty, onImpute, assignmentsByKey, onRowDoubleClick, promotedKeys }) {
+function IssueTable({ rows, siteUrl, empty, onImpute, assignmentsByKey, onRowDoubleClick, promotedKeys, notesByKey, onNote }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full min-w-[820px] table-fixed text-left text-sm">
@@ -123,7 +130,7 @@ function IssueTable({ rows, siteUrl, empty, onImpute, assignmentsByKey, onRowDou
             <tr
               key={row.id}
               onDoubleClick={() => onRowDoubleClick?.(row)}
-              className={`hover:bg-slate-50/70 ${onRowDoubleClick ? 'cursor-pointer' : ''}`}
+              className={`group hover:bg-slate-50/70 ${onRowDoubleClick ? 'cursor-pointer' : ''}`}
             >
               <td className="px-4 py-3"><KeyCell row={row} siteUrl={siteUrl} /></td>
               <td className="px-4 py-3">
@@ -154,6 +161,21 @@ function IssueTable({ rows, siteUrl, empty, onImpute, assignmentsByKey, onRowDou
                     <span className="max-w-[120px] shrink-0 truncate text-xs text-slate-400" title={row.assignee || 'Sin asignar'}>
                       · {row.assignee || 'Sin asignar'}
                     </span>
+                  )}
+                  {onNote && (
+                    <button
+                      type="button"
+                      onClick={() => onNote(row)}
+                      title={notesByKey?.[row.key]?.text || 'Añadir una nota'}
+                      aria-label={notesByKey?.[row.key]?.text ? `Nota: ${notesByKey[row.key].text}` : `Añadir una nota a ${row.key}`}
+                      className={`shrink-0 rounded p-0.5 transition focus-visible:opacity-100 ${
+                        notesByKey?.[row.key]?.text
+                          ? 'text-amber-500 hover:bg-amber-50'
+                          : 'text-slate-300 opacity-0 hover:text-amber-500 group-hover:opacity-100'
+                      }`}
+                    >
+                      <StickyNote size={13} />
+                    </button>
                   )}
                 </div>
               </td>
@@ -259,6 +281,8 @@ export default function Activity() {
   const [query, setQuery] = useState('')
   const [searchParams] = useSearchParams()
   const [promoted, setPromoted] = useState(() => new Set())
+  const [taskNotes, setTaskNotes] = useState({})
+  const [noting, setNoting] = useState(null)
   const [tab, setTab] = useState(searchParams.get('tab') === 'asignadas' ? 'assigned' : 'worked')
   const [imputing, setImputing] = useState(null)
   const { report, error, loading, refreshing, reload } = useDailyReport(date)
@@ -266,6 +290,21 @@ export default function Activity() {
   useEffect(() => {
     setPromoted(readPromoted(date))
   }, [date])
+
+  useEffect(() => {
+    let alive = true
+    fetch('/api/task-notes')
+      .then((response) => response.json().catch(() => null))
+      .then((data) => {
+        if (alive && data?.notes) setTaskNotes(data.notes)
+      })
+      .catch(() => {
+        // Sin notas el listado funciona igual.
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
 
   function promote(key, on) {
     setPromoted((current) => {
@@ -320,6 +359,28 @@ export default function Activity() {
     return rows.filter((row) => `${row.key} ${row.summary} ${row.status}`.toLowerCase().includes(needle))
   }, [report, query, promoted])
   const [showProgress, setShowProgress] = useState(false)
+
+  // Una tarea subida a mano no tiene actividad hoy de la que tirar, asi que su
+  // sugerencia arranca en el inicio de la jornada: es tu forma de decir "estoy".
+  const visibleRows = useMemo(() => {
+    if (visible.length === 0 || promoted.size === 0 || !report?.isToday) return visible
+    const startTime = report.suggestion?.startTime ?? '08:00'
+    const elapsed = elapsedSinceWorkdayStart({ startTime, date, now: new Date() })
+    // No se puede sugerir mas de lo que falta por imputar: lo ya registrado hoy,
+    // en esta tarea o en otras, ya ocupa su parte de la jornada.
+    const remaining = Math.max(0, (report.target?.seconds ?? 0) - (report.totals?.mySeconds ?? 0))
+    const seconds = Math.min(elapsed, remaining)
+    if (seconds < 60) return visible
+    return visible.map((row) => (
+      row.suggestedSeconds > 0 || !promoted.has(row.key)
+        ? row
+        : {
+            ...row,
+            suggestedSeconds: Math.min(elapsed, remaining),
+            suggestion: { mode: 'promoted', startTime, capped: elapsed > remaining, remaining },
+          }
+    ))
+  }, [visible, report, promoted, date])
 
   const counts = { worked: worked.length, pending: pending.length, assigned: assigned.length }
   const targetSeconds = report?.target?.seconds ?? 0
@@ -486,6 +547,8 @@ export default function Activity() {
                   rows={group.rows}
                   siteUrl={report?.siteUrl}
                   assignmentsByKey={assignmentsByKey}
+                  notesByKey={taskNotes}
+                  onNote={setNoting}
                   onImpute={setImputing}
                 />
               </div>
@@ -493,10 +556,12 @@ export default function Activity() {
           </div>
         ) : (
         <IssueTable
-          rows={visible}
+          rows={visibleRows}
           siteUrl={report?.siteUrl}
           assignmentsByKey={assignmentsByKey}
           promotedKeys={promoted}
+          notesByKey={taskNotes}
+          onNote={setNoting}
           onImpute={setImputing}
           onRowDoubleClick={(row) => {
             if (promoted.has(row.key)) promote(row.key, false)
@@ -537,6 +602,8 @@ export default function Activity() {
                 rows={progress}
                 siteUrl={report?.siteUrl}
                 assignmentsByKey={assignmentsByKey}
+                notesByKey={taskNotes}
+                onNote={setNoting}
                 onImpute={setImputing}
                 onRowDoubleClick={(row) => promote(row.key, true)}
               />
@@ -544,6 +611,22 @@ export default function Activity() {
           </>
         )}
       </section>
+
+      {noting && (
+        <TaskNoteDialog
+          row={noting}
+          note={taskNotes[noting.key] ?? null}
+          onClose={() => setNoting(null)}
+          onSaved={(key, note) => {
+            setTaskNotes((current) => {
+              const next = { ...current }
+              if (note) next[key] = { text: note.text, updatedAt: note.updatedAt }
+              else delete next[key]
+              return next
+            })
+          }}
+        />
+      )}
 
       {imputing && (
         <ImputeDialog

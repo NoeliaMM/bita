@@ -83,3 +83,14 @@ export function describeAssignment(assignment) {
   const when = at ? ` · ${at.slice(8, 10)}/${at.slice(5, 7)} ${at.slice(11, 16)}` : ''
   return `Asignada por ${who}${when}`
 }
+
+/**
+ * Segundos desde el inicio de la jornada hasta ahora. Solo tiene sentido para
+ * una tarea que has subido a mano: es tu forma de decir "estoy en esta".
+ */
+export function elapsedSinceWorkdayStart({ startTime = '08:00', date, now = new Date() }) {
+  if (!date) return 0
+  const startMs = Date.parse(`${date}T${startTime}:00`)
+  if (!Number.isFinite(startMs)) return 0
+  return Math.max(0, Math.round(((now.getTime() - startMs) / 60000) * 60))
+}

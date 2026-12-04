@@ -10,8 +10,9 @@ import { createApiHandler } from '../server/api.js'
 import { createSettings, DEFAULT_HOURS, targetSecondsFor } from '../server/settings.js'
 import { createTasks } from '../server/tasks.js'
 import { createNotes, normalizeKey, parseNote } from '../server/notes.js'
+import { createTaskNotes } from '../server/taskNotes.js'
 import { buildAssignments } from '../server/assignments.js'
-import { groupBySprint, isInProgress, statusTone } from '../src/lib/activityView.js'
+import { elapsedSinceWorkdayStart, groupBySprint, isInProgress, statusTone } from '../src/lib/activityView.js'
 import { pickFresh } from '../src/lib/useMentions.js'
 import { shiftDate as shiftLocalDate } from '../src/lib/dates.js'
 import { buildDailyReport, canImputeOn, formatDuration, sumSeconds } from '../server/report.js'
@@ -1924,6 +1925,50 @@ await check('una tarea suya en DOING cuenta como en curso', async () => {
   assert.equal(isInProgress({ assigned: true, status: 'BLOCKED' }), false)
   assert.equal(isInProgress({ assigned: true, status: 'DONE' }), false)
   assert.equal(isInProgress({ assigned: false, status: 'DOING' }), false, 'de otro no')
+})
+
+await check('una tarea subida a mano sugiere desde el inicio de jornada', async () => {
+  const now = new Date('2026-12-04T14:36:00')
+  assert.equal(
+    elapsedSinceWorkdayStart({ startTime: '08:00', date: '2026-12-04', now }),
+    6 * 3600 + 36 * 60,
+    'de 08:00 a 14:36',
+  )
+  assert.equal(elapsedSinceWorkdayStart({ startTime: '16:00', date: '2026-12-04', now }), 0, 'antes de empezar no hay nada')
+  assert.equal(elapsedSinceWorkdayStart({ startTime: '08:00', date: '', now }), 0)
+})
+
+await check('la nota de una tarea se guarda, se cambia y se borra', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bita-'))
+  const file = join(dir, 'task-notes.json')
+  const taskNotes = createTaskNotes(file)
+
+  assert.deepEqual(taskNotes.list(), {})
+
+  const note = taskNotes.set('for-2722', '  Aquí creo que van 1h15m  ')
+  assert.equal(note.key, 'FOR-2722', 'la clave se normaliza a mayusculas')
+  assert.equal(note.text, 'Aquí creo que van 1h15m', 'se recortan los espacios')
+  assert.match(note.updatedAt, /^\d{4}-\d{2}-\d{2}T/)
+
+  assert.equal(createTaskNotes(file).list()['FOR-2722'].text, 'Aquí creo que van 1h15m', 'persiste en disco')
+
+  assert.equal(taskNotes.set('FOR-2722', '   '), null, 'vacio borra')
+  assert.deepEqual(taskNotes.list(), {})
+  assert.throws(() => taskNotes.set('', 'algo'), 'sin clave no vale')
+
+  const handler = createApiHandler({ services: { taskNotes } })
+  const empty = mockResponse()
+  await handler(mockRequest('GET', '/api/task-notes'), empty)
+  assert.deepEqual(JSON.parse(empty.body).notes, {})
+
+  const saved = mockResponse()
+  await handler(mockRequest('PUT', '/api/task-notes/FOR-9', { text: 'revisar esto' }), saved)
+  assert.equal(saved.statusCode, 200)
+  assert.equal(JSON.parse(saved.body).note.text, 'revisar esto')
+
+  const read = mockResponse()
+  await handler(mockRequest('GET', '/api/task-notes'), read)
+  assert.equal(JSON.parse(read.body).notes['FOR-9'].text, 'revisar esto')
 })
 
 const failed = results.filter((result) => !result.ok)

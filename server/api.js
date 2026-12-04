@@ -7,6 +7,7 @@ import { createLedger } from './ledger.js'
 import { createSettings, WEEKDAYS } from './settings.js'
 import { createTasks } from './tasks.js'
 import { createNotes } from './notes.js'
+import { createTaskNotes } from './taskNotes.js'
 import { buildDocx } from './docx.js'
 import { buildDailyReport, canImputeOn, containerTypesFromEnv } from './report.js'
 import { buildMentions } from './mentions.js'
@@ -99,7 +100,7 @@ export function createApiHandler({ loadReportImpl = loadReport, services = null 
   const resolveServices = () => {
     if (services) return services
     const { jira, tempo } = readClients()
-    return { jira, tempo, ledger: createLedger(), settings: createSettings(), tasks: createTasks(), notes: createNotes() }
+    return { jira, tempo, ledger: createLedger(), settings: createSettings(), tasks: createTasks(), notes: createNotes(), taskNotes: createTaskNotes() }
   }
 
   return async function handler(req, res) {
@@ -223,6 +224,28 @@ export function createApiHandler({ loadReportImpl = loadReport, services = null 
           hours: { ...current.hours, ...hours },
           startTime: startTime ?? current.startTime,
         }))
+        return
+      }
+
+      if (pathname === '/api/task-notes' && method === 'GET') {
+        const { taskNotes } = resolveServices()
+        sendJson(res, 200, { notes: taskNotes.list() })
+        return
+      }
+
+      if (pathname.startsWith('/api/task-notes/') && (method === 'PUT' || method === 'PATCH')) {
+        const key = decodeURIComponent(pathname.slice('/api/task-notes/'.length))
+        if (!key) {
+          sendJson(res, 400, { error: 'Falta la clave de la incidencia' })
+          return
+        }
+        const payload = await readJson(req)
+        const { taskNotes } = resolveServices()
+        try {
+          sendJson(res, 200, { note: taskNotes.set(key, payload?.text) })
+        } catch (error) {
+          sendJson(res, 400, { error: error.message })
+        }
         return
       }
 

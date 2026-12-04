@@ -21,6 +21,7 @@ Test runner: `npm run check:report` (node + assert, no dependencies).
 - **S13** — "añade otra pantalla donde aparezcan las tareas donde me mencionen, que esté escuchando y cuando entre alguna mencion nueva salte un aviso en la pantalla". Pantalla `/menciones`, sondeo cada 60 s desde el layout y aviso emergente; el filtro real es el nodo `mention` del ADF, no el texto del comentario.
 - **S14** — "debajo del icono de imputar tiempo, añade un tiempo sugerido segun las acciones que haya realizado en la tarea, tiempo entre cambios de transcion", corregido después con: "no me puedo basar en otras tareas, no tienen nada que ver. Quiero hacer una lectura mas real de los cmbios de estado por ejemplo". Regla: suma de los huecos entre los cambios propios del día en esa incidencia, cada hueco recortado a 45 min. Solo se lee la propia incidencia: nada de históricos ni de otras tareas. Si la incidencia es suya, sigue en `DOING` y el informe es de hoy, el último cambio queda abierto y se cuenta hasta ahora (recortado a la jornada del día). Sin cambios hoy no hay sugerencia. Es una pista de lectura, nunca un valor que se impute solo.
 - **S15** — "Me gusta la 4" (de una lista de ideas de productividad): lista local de pendientes que no son tickets, con casillas, fuera de Jira y de Tempo. Crear, marcar hecho, devolver a pendiente y borrar. Persistencia en `data/tasks.json`.
+- **S23** — "añade que se pueda añadir un tooltip a las tareas para dejar alguna nota. Por ejemplo, en daily hoy creo que debería imputar 1h15m pero no sé si va todo el tiempo aquí". Nota libre **por incidencia** (no por día), una sola, visible como tooltip y editable desde un icono en la fila.
 - **S22** — "con los bugs tienes que hacer lo mismo que con las HU, si tiene tarea de AT o AF que me salga vía AT o AF y si no tiene esas tareas me tiene que salir en la tarea de DES del bug. En vía AF o AT si no hay AF debería salir también si he modificado en la pestaña de Triage". Extiende el enlace padre→hijo a los `BUG` y añade `PreAnálisis` (`customfield_10218`) al mapeo, con respaldo al hijo `DES` cuando no hay análisis.
 - **S21** — "Me gustaría que la tarea Daily del Sprint actual siempre se mostrase en Actividad puedes fijarla al principio del listado siempre (aunque haya días que no impute ahí)". La subtarea `Daily` de la *Estructura Sprint* en progreso se marca `pinned` y se ordena la primera de todas. Aparece en *Trabajado* aunque no se haya tocado ni imputado, y no entra en *Sin imputar*.
 - **S20** — "añade otra funcionalidad nueva, valora donde, lo quiero para hacer un registro de anotaciones y poder descargar luego en un word ese listado (lo voy a usar para cuando esté haciendo un QA tener un sitio donde pueda ir rápidamente a apuntar cosas que veo)". Pantalla `/anotaciones`: alta de una línea, clave de incidencia opcional al principio del texto, borrado y descarga en `.docx`.
@@ -62,6 +63,7 @@ Test runner: `npm run check:report` (node + assert, no dependencies).
 | T27 | S20 | inline | done | `server/notes.js`, `server/docx.js`, rutas `/api/notes` y export, pantalla `/anotaciones` |
 | T28 | S21 | inline | done | `findSprintDaily` en el cliente, `pinned` por fila y orden en el informe, chincheta y lista en `Activity` |
 | T29 | S22 | inline | done | `ANALYSIS_LINKS` con objetivos múltiples y respaldo DES, `ANALYSIS_PARENT_TYPES` con `BUG` |
+| T30 | S23 | inline | done | `server/taskNotes.js`, rutas `/api/task-notes`, icono en la fila y `TaskNoteDialog` |
 
 ## Log
 
@@ -336,3 +338,19 @@ Detalle observado al medir: había sugerencias de **menos de un minuto** que se 
 **L126 (usuario, literal)** — "añade que si hago doble click en la fila de una tarea de las que están en curso hoy, pueda pasarla arriba"
 
 **L127** — Doble clic en una fila del cajón la promociona a la actividad del día sin tocar Jira ni Tempo: es estado de interfaz, `localStorage` (`bita.activity.promoted`) con una entrada por fecha, podada a los 10 días. La fila sube a *Trabajado* con una flecha y su tooltip; doble clic sobre ella la devuelve. Se corta la propagación del doble clic en el botón del reloj para que abrir el diálogo no promocione de paso. `60/60` y build correcto.
+
+**L128 (usuario, literal)** — "la tarea que he pasado, estaba en doing, deberia darme tiempo sugerido desde primera hora d el amañana, no?"
+
+**L129** — No lo daba, y con razón: esa tarea no se había tocado hoy, así que no tenía ancla del día ni huecos, y la ventana abierta por `statuscategorychangedate` solo aplica si el cambio es de hoy. Se usa la señal que el usuario sí da: **la promoción** (doble clic). Una fila promocionada sin sugerencia del servidor recibe `elapsedSinceWorkdayStart` — de la hora de inicio configurada a ahora, recortado a la jornada — con tooltip «Desde el inicio de la jornada (08:00) hasta ahora». El resto del cajón sigue sin sugerencia: a las 14:36 serían 6h36 en diez tarjetas. `61/61` y build correcto.
+
+**L130 (usuario, literal)** — "deberia restar si tengo tiempo imputado de otras tareas de hoy"
+
+**L131** — La sugerencia de una fila promocionada se recorta a **lo que queda de jornada**: `min(elapsed, target - totals.mySeconds)`, es decir, objetivo menos todo lo imputado hoy, venga de esta tarea o de otras. Con objetivo 7h y 3h ya registradas, sugiere como máximo 4h aunque lleve desde las 8. El tooltip lo dice cuando recorta: «recortado a lo que queda de jornada (4h 00m)». Si no queda nada, no se muestra sugerencia. `61/61` y build correcto.
+
+**L132** — Nota por incidencia en `data/task-notes.json` (`{ "FOR-2722": { text, updatedAt } }`), normalizando espacios, clave en mayúsculas y tope de 400 caracteres; guardar vacío borra. Rutas `GET /api/task-notes` y `PUT /api/task-notes/{clave}`. En la fila, icono `StickyNote` al final del título: invisible hasta pasar el ratón si no hay nota, ámbar si la hay, con el texto como tooltip nativo. Diálogo `TaskNoteDialog` con contador, Borrar y Guardar.
+
+**L133** — Se elige **por incidencia** y no por día (decisión del usuario): un recordatorio del tipo «aquí van 1h15m» suele seguir siendo cierto mañana. La nota no viaja al Word ni a Radar: es para ti mientras imputas. `62/62` y build correcto.
+
+**L134 (usuario, literal)** — "quitale el placeholder, era un ejemplo"
+
+**L135** — Fuera el `placeholder` del `textarea` de la nota: el ejemplo («aquí creo que van 1h15m…») se colaba como sugerencia de qué escribir.

@@ -62,6 +62,8 @@ El **punto de color** junto a la clave indica el origen: verde = registrada hoy,
 
 Junto a ella, **Qué hiciste** desglosa la actividad real: transiciones de estado, comentarios, worklogs y ediciones de campos.
 
+**Notas por tarea:** el icono de nota al final del título abre una nota libre por incidencia —«aquí creo que van 1h 15m, pero no sé si todo el tiempo es de esta»—. Aparece en ámbar cuando existe y el texto sale al pasar el ratón por encima. Se guarda en `data/task-notes.json`, ignorado por git, y no toca Jira ni Tempo.
+
 **Análisis del padre:** editar *Análisis Técnico*, *Análisis Funcional* o *PreAnálisis* (la pestaña de triaje) en un padre no toca a sus hijos, así que el AT o AF nunca aparecería como tocado. Vale igual para **HU** y para **BUG**: cada campo apunta al hijo cuyo título empieza por su prefijo, y si ese hijo no existe, el trabajo cae al **DES** del padre — un BUG sin AT ni AF marca su DES, que es donde acaba el trabajo. La columna lo explica (`vía DES de FOR-3535`, con el nombre del campo en el tooltip). Si el padre no tiene ni análisis ni DES, no se marca nada: Jira no tiene un campo que distinga AT de AF, solo la convención del título. Se calcula leyendo el changelog y los comentarios de cada incidencia tocada y filtrando por tu `accountId` y el día. Cuando solo aparece `edición de campos`, sabes que no hubo trabajo real: un cambio de etiqueta o de título cuenta igual para Jira, pero no para ti.
 
 La celda se recorta por ancho; el **tooltip** añade el recorrido de estados: `1 transición DOING→BLOCKED · edición de campos`. Con varias transiciones, todas en orden: `2 transiciones TO DO→DOING, DOING→DONE`.
@@ -73,6 +75,8 @@ La celda se recorta por ancho; el **tooltip** añade el recorrido de estados: `1
 **Tareas en curso:** las asignadas a ti en `DOING` que hoy no has tocado no se mezclan con la actividad del día. Viven en un cajón plegado, **En curso sin tocar hoy**, al final de la tabla de *Trabajado*, con su reloj para imputar. En cuanto les imputas tiempo dejan el cajón y suben a la actividad del día. Al día siguiente vuelven a bajar si no las has tocado.
 
 **Doble clic** en una de esas filas la sube a mano sin imputar nada, para tenerla arriba mientras trabajas; doble clic en la fila ya subida la devuelve al cajón. La promoción se recuerda por día y se marca con una flecha.
+
+Una fila promocionada **sí sugiere tiempo desde el inicio de la jornada**, porque no tiene actividad de hoy de la que tirar: al subirla estás diciendo «estoy en esta». Y se recorta a **lo que queda de jornada** —objetivo menos lo ya imputado hoy, en esta tarea o en otras—, porque no tiene sentido proponer seis horas cuando ya has registrado cuatro. El resto del cajón no sugiere nada, para no proponer seis horas en diez tarjetas a la vez.
 
 **Orden del listado:** después, primero lo tuyo y luego lo asignado a otras personas o sin asignar. No se oculta nada —siguen ahí, con el nombre del asignado junto al título— pero queda fuera del camino principal.
 
