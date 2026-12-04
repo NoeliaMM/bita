@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Activity as ActivityIcon, AlarmClock, AlarmClockPlus, AlertTriangle, Clock3, ExternalLink, ListChecks, Pin, RefreshCw, Search } from 'lucide-react'
+import { Activity as ActivityIcon, AlarmClock, AlarmClockPlus, AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, Clock3, ExternalLink, ListChecks, Pin, RefreshCw, Search } from 'lucide-react'
 import ImputeDialog from '../components/ImputeDialog'
 import StatCard from '../components/StatCard'
-import { localDateString } from '../lib/dates'
+import { localDateString, shiftDate } from '../lib/dates'
 import { useDailyReport } from '../lib/useDailyReport'
-import { STATUS_TONE, describeAssignment, formatDuration, groupBySprint, isOpenAssigned, originLabel, statusTone, workedToday } from '../lib/activityView'
+import { STATUS_TONE, describeAssignment, formatDuration, groupBySprint, isInProgress, isOpenAssigned, originLabel, statusTone, workedToday } from '../lib/activityView'
 import { useMentionsContext } from '../lib/MentionsProvider'
 
 const TABS = [
@@ -235,10 +235,12 @@ export default function Activity() {
 
   const { worked, pending, assigned } = useMemo(() => {
     if (!report) return { worked: [], pending: [], assigned: [] }
-    // La tarea fijada (la Daily del sprint) aparece siempre, impute o no.
+    // La actividad del dia: tocadas, registradas y la fijada. Las de DOING sin
+    // tocar van aparte, en un cajon plegado, para no mezclarse con el dia.
     const allWorked = report.rows.filter((row) => workedToday(row) || row.pinned)
     return {
       worked: allWorked,
+      // "Sin imputar" sigue significando "tocada sin horas".
       pending: allWorked.filter((row) => row.mySeconds === 0 && row.touched),
       assigned: report.rows.filter((row) => isOpenAssigned(row) && !workedToday(row)),
     }
@@ -256,6 +258,16 @@ export default function Activity() {
     [currentTab, visible],
   )
 
+  // Tareas suyas en curso que hoy no has tocado: aparte, plegadas y a mano.
+  const progress = useMemo(() => {
+    if (!report) return []
+    const rows = report.rows.filter((row) => isInProgress(row) && !workedToday(row))
+    const needle = query.trim().toLowerCase()
+    if (!needle) return rows
+    return rows.filter((row) => `${row.key} ${row.summary} ${row.status}`.toLowerCase().includes(needle))
+  }, [report, query])
+  const [showProgress, setShowProgress] = useState(false)
+
   const counts = { worked: worked.length, pending: pending.length, assigned: assigned.length }
   const targetSeconds = report?.target?.seconds ?? 0
   const imputed = report?.totals.mySeconds ?? 0
@@ -272,15 +284,35 @@ export default function Activity() {
           </p>
         </div>
         <div className="flex items-end gap-3">
-          <label className="text-sm font-medium text-slate-600">
-            Fecha
-            <input
-              type="date"
-              value={date}
-              onChange={(event) => setDate(event.target.value)}
-              className="mt-1.5 block rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-400"
-            />
-          </label>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="activity-date" className="text-sm font-medium text-slate-600">Fecha</label>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setDate(shiftDate(date, -1))}
+                title="Día anterior"
+                aria-label="Día anterior"
+                className="inline-flex h-[42px] w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition hover:bg-slate-50 active:scale-95"
+              >
+                <ChevronLeft size={17} />
+              </button>
+              <input
+                id="activity-date"
+                type="date"
+                value={date}
+                onChange={(event) => setDate(event.target.value)}
+                className="block rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-400"
+              />
+              <button
+                onClick={() => setDate(shiftDate(date, 1))}
+                disabled={date >= localDateString()}
+                title={date >= localDateString() ? 'Ya estás en hoy' : 'Día siguiente'}
+                aria-label="Día siguiente"
+                className="inline-flex h-[42px] w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition hover:bg-slate-50 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ChevronRight size={17} />
+              </button>
+            </div>
+          </div>
           <button
             onClick={reload}
             disabled={refreshing}
@@ -424,6 +456,33 @@ export default function Activity() {
                   : 'Sin actividad para esa fecha.'
           }
         />
+        )}
+
+        {currentTab === 'worked' && progress.length > 0 && (
+          <>
+            <button
+              type="button"
+              onClick={() => setShowProgress((value) => !value)}
+              aria-expanded={showProgress}
+              className="flex w-full items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/60 px-4 py-3 text-left transition hover:bg-slate-100"
+            >
+              <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-600">
+                {showProgress ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                En curso sin tocar {report?.isToday === false ? 'este día' : 'hoy'}
+              </span>
+              <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-bold text-slate-600 ring-1 ring-slate-200">
+                {progress.length}
+              </span>
+            </button>
+            {showProgress && (
+              <IssueTable
+                rows={progress}
+                siteUrl={report?.siteUrl}
+                assignmentsByKey={assignmentsByKey}
+                onImpute={setImputing}
+              />
+            )}
+          </>
         )}
       </section>
 

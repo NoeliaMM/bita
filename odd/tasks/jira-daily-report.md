@@ -310,3 +310,25 @@ Detalle observado al medir: había sugerencias de **menos de un minuto** que se 
 **L113 — jerarquía del BUG**: cuelga el mismo esquema que la HU con el tipo en el prefijo (`(AT BUG)`, `(DES BUG)`, `(MR BUG)`, `(QA BUG)`), y **no todos tienen AT**: `FOR-3535` solo tiene DES, MR y QA. De ahí la necesidad del respaldo. «Triage» resultó ser la pestaña que edita `customfield_10218` «PreAnálisis»; no había ningún campo con la palabra triage en el nombre.
 
 **L114** — Mapeo final: Análisis Técnico → `(AT )`; Análisis Funcional → `(AF )`; PreAnálisis → `(AF )` y si no `(AT )`; si no hay ninguno de los dos, `(DES )`. Un mismo hijo puede recibir el trabajo de dos campos y se marca una sola vez. Candidatos: contenedores + `BUG` (`ANALYSIS_PARENT_TYPES`). Sin consultas nuevas: los hijos solo se piden para padres con ediciones de análisis. Real del 02/12: `FOR-3543 AT de FOR-3542`; del 30/11: `FOR-3536 DES de FOR-3535` (el BUG sin AT/AF) y los dos hijos de la HU `FOR-3495`. `58/58` y build correcto.
+
+**L115 (usuario, literal)** — "añade junto al selector de fechas de mi actividad flechas para moverse entre día antes o despues"
+
+**L116** — Flechas a los lados del selector: `ChevronLeft` / `ChevronRight`, 42 px de alto como el resto de controles de la cabecera. La de avanzar se deshabilita en hoy (no hay futuro que consultar) con tooltip «Ya estás en hoy». El cálculo vive en `shiftDate` (`src/lib/dates.js`), que desplaza al mediodía para no cruzar el cambio de hora. `58/58` y build correcto.
+
+**L117 (usuario, literal)** — "en mi actividad quiero que aparezcan las tareas que yo tenga asignadas en doing aunque ese dia no las hay tocado aun, si tengo una tarea en doing del dia anterior y quiero imputar horas no me aparece"
+
+**L118** — `isInProgress` (asignada + estado activo, mismo criterio que el servidor) se suma al filtro de *Trabajado*, que pasa a ser tocadas + registradas + fijadas + en curso. Real del 03/12: 11 filas en la pestaña, **10 de ellas entran solo por estar en DOING** (FOR-159, FOR-3128, FOR-3401, FOR-3411, FOR-3470, FOR-3471, FOR-3498, FOR-3535, FOR-3542, FORT-500).
+
+**L119 — decisión**: *Sin imputar* se deja como estaba (tocado sin horas). Incluir ahí las 10 tareas en curso habría convertido el contador en «todo lo que tengo abierto», que no dice nada. La fila se alcanza igual desde *Trabajado*, que es la pestaña por defecto. `60/60` y build correcto.
+
+**L120 (usuario, literal)** — "se podrian separar de alguna forma del listado de actividad real, por ejemplo ponerlas abajo de la tabla plegadas y que solo suban arriba si imputo horas o separarlas por sprint, no quiero que se me mezclen con la actividad del dia pero si quiero tenerlas a mano par imputar tiempo si necesito"
+
+**L121** — Las de `DOING` sin tocar salen de *Trabajado* y pasan a un cajón plegado **En curso sin tocar hoy** al final de la tabla, con contador en la cabecera y el mismo `IssueTable` dentro (reloj para imputar). Imputar horas recarga el informe, la fila pasa a `logged` y sube sola a la actividad del día. Real del 03/12: tabla principal con **1** fila (la Daily fijada) y cajón con **10**. Se descarta agrupar por sprint dentro del cajón: la pestaña *Asignadas* ya lo hace y aquí el objetivo es tenerlas a mano. `60/60` y build correcto.
+
+**L122 (usuario, literal)** — "cambia este día en lugar de ese dia"
+
+**L123** — La etiqueta del cajón dice «En curso sin tocar hoy» en el día actual y «En curso sin tocar este día» en una fecha pasada.
+
+**L124 (usuario, literal)** — "cambia esta descripcion para que refleje bien lo que se muestra en radar Comentarios de Jira donde te nombran. Se revisan automáticamente cada 15 minutos."
+
+**L125 — fallo mio, detectado por el usuario**: al renombrar la pantalla a Radar (L84) dije que cambiaba el subtítulo, pero el `replace` no encontró la cadena —tenía el texto en otra línea— y falló en silencio. El título sí cambió; la descripción se quedó diciendo «Comentarios… cada 15 minutos», que además era falso desde que el sondeo pasó a 60 s. Ahora: «Comentarios de Jira donde te nombran y tareas que un compañero te acaba de asignar. Se revisa cada minuto en segundo plano.» Lección: con `str.replace` en Python, verificar que la cadena existe (`assert`) antes de dar el cambio por hecho.

@@ -7,6 +7,15 @@ export const workedToday = (row) => Boolean(row.touched || row.logged)
 
 export const isOpenAssigned = (row) => Boolean(row.assigned) && row.statusCategory !== 'done'
 
+/** Estados en los que la tarea esta en curso. Mismo criterio que el servidor. */
+const ACTIVE_STATUS = /DOING|IN[ _-]?PROGRESS|EN CURSO/i
+
+/**
+ * Tarea suya y en curso. Aparece aunque hoy no la haya tocado: si esta en
+ * DOING, se puede imputar en ella sin haber movido nada en Jira.
+ */
+export const isInProgress = (row) => Boolean(row?.assigned) && ACTIVE_STATUS.test(String(row?.status ?? ''))
+
 export function originLabel(row) {
   if (row.logged) return 'Registrada'
   if (row.touched) return 'Tocada'

@@ -9,3 +9,10 @@ export function localDateString(date = new Date()) {
   const day = String(date.getDate()).padStart(2, '0')
   return `${year}-${month}-${day}`
 }
+
+/** Desplaza una fecha YYYY-MM-DD un numero de dias, sin lios de zona horaria. */
+export function shiftDate(date, deltaDays) {
+  const base = new Date(`${date}T12:00:00`)
+  base.setDate(base.getDate() + deltaDays)
+  return localDateString(base)
+}

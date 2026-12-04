@@ -58,7 +58,7 @@ Dos formas de consultar el mismo informe, ambas de **solo lectura** (no se escri
 1. Copia `.env.example` a `.env` y rellena `JIRA_BASE_URL`, `JIRA_EMAIL` y `JIRA_API_TOKEN`.
 2. Añade `TEMPO_API_TOKEN` para ver el tiempo. Es imprescindible: Tempo guarda sus worklogs en Jira a nombre de su cuenta de servicio, así que el autor real solo se conoce consultando la API de Tempo. Se crea en **Tempo → Settings → Data Access → API Integration → New Token**, con scope **Worklogs / View**. El token se muestra una sola vez y caduca a los 30 días por defecto.
 
-El **punto de color** junto a la clave indica el origen: verde = registrada hoy, azul = trabajada sin tiempo imputado, gris = asignada sin actividad. Las columnas **HOY** y **TOTAL** muestran lo imputado ese día y el acumulado de la incidencia hasta esa fecha, leído de Tempo en una sola consulta con todos los ids. **ESTIMADO** es la estimación original de Jira (`timeoriginalestimate`); el tooltip añade lo que queda si difiere.
+El **punto de color** junto a la clave indica el origen: verde = registrada hoy, azul = trabajada sin tiempo imputado, gris = asignada sin actividad. Las columnas **HOY** y **TOTAL** muestran lo imputado ese día y el acumulado de la incidencia hasta esa fecha, leído de Tempo en una sola consulta con todos los ids. Las **flechas** junto al selector de fecha mueven un día atrás o adelante; hacia adelante se detienen en hoy. **ESTIMADO** es la estimación original de Jira (`timeoriginalestimate`); el tooltip añade lo que queda si difiere.
 
 Junto a ella, **Qué hiciste** desglosa la actividad real: transiciones de estado, comentarios, worklogs y ediciones de campos.
 
@@ -69,6 +69,8 @@ La celda se recorta por ancho; el **tooltip** añade el recorrido de estados: `1
 **Tareas padre:** los tipos `HU`, `DT` y `Epic` solo agrupan trabajo, así que se ocultan salvo que tengan horas registradas. Se configuran en `JIRA_CONTAINER_TYPES` (separados por comas): si además quieres ocultar `BUG`, `SOP` o `Issue`, añádelos a esa lista.
 
 **Daily fijada:** la subtarea `Daily` del sprint en curso —la que cuelga de la *Estructura Sprint* en progreso— se fija siempre la primera, con una chincheta, aunque ese día no hayas imputado en ella. No se cuela en *Sin imputar*: se fija para tenerla a mano, no para reclamarte tiempo.
+
+**Tareas en curso:** las asignadas a ti en `DOING` que hoy no has tocado no se mezclan con la actividad del día. Viven en un cajón plegado, **En curso sin tocar hoy**, al final de la tabla de *Trabajado*, con su reloj para imputar. En cuanto les imputas tiempo dejan el cajón y suben a la actividad del día. Al día siguiente vuelven a bajar si no las has tocado.
 
 **Orden del listado:** después, primero lo tuyo y luego lo asignado a otras personas o sin asignar. No se oculta nada —siguen ahí, con el nombre del asignado junto al título— pero queda fuera del camino principal.
 

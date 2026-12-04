@@ -325,12 +325,9 @@ export async function buildDailyReport({
   const me = await jira.getMyself()
   const isToday = localDateOf() === date
   const touched = await jira.findTouchedIssues(date, me.accountId)
-  // Las asignadas son la cola abierta AHORA: no existe un "asignadas de aquel
-  // dia" sin reconstruir el changelog. En un dia pasado no se piden, o
-  // aparecerian tareas creadas hoy en la vista de ayer.
-  const assigned = isToday
-    ? await jira.findAssignedIssues()
-    : { issues: [], jql: '', failed: false }
+  // La cola abierta, acotada a lo que ya existia ese dia: en un dia pasado no
+  // se cuelan las tareas creadas despues.
+  const assigned = await jira.findAssignedIssues({ before: isToday ? '' : date })
 
   const containers = containerTypes instanceof Set ? containerTypes : new Set(containerTypes)
   const containerKeys = new Set([...containers].map((item) => item.toLowerCase()))

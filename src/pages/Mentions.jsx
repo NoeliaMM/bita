@@ -74,7 +74,7 @@ export default function Mentions() {
         <div>
           <h1 className="text-3xl font-bold tracking-tight text-slate-900">Radar</h1>
           <p className="mt-2 text-sm text-slate-500">
-            Comentarios de Jira donde te nombran. Se revisan automáticamente cada 15 minutos.
+            Comentarios de Jira donde te nombran y tareas que un compañero te acaba de asignar. Se revisa cada minuto en segundo plano.
           </p>
         </div>
         <div className="flex items-center gap-2">

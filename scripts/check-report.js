@@ -11,8 +11,9 @@ import { createSettings, DEFAULT_HOURS, targetSecondsFor } from '../server/setti
 import { createTasks } from '../server/tasks.js'
 import { createNotes, normalizeKey, parseNote } from '../server/notes.js'
 import { buildAssignments } from '../server/assignments.js'
-import { groupBySprint, statusTone } from '../src/lib/activityView.js'
+import { groupBySprint, isInProgress, statusTone } from '../src/lib/activityView.js'
 import { pickFresh } from '../src/lib/useMentions.js'
+import { shiftDate as shiftLocalDate } from '../src/lib/dates.js'
 import { buildDailyReport, canImputeOn, formatDuration, sumSeconds } from '../server/report.js'
 import { suggestFromActivity, suggestFromTimeline, isActiveStatus, SUGGESTION_MAX_GAP_MINUTES } from '../server/suggestions.js'
 
@@ -1648,24 +1649,36 @@ await check('solo se avisa de lo que no se habia visto', async () => {
   assert.deepEqual(pickFresh(seen, []), [])
 })
 
-await check('en un dia pasado no se cuelan las asignadas de hoy', async () => {
-  let assignedQueries = 0
+await check('en un dia pasado la cola abierta se acota a lo que ya existia', async () => {
+  let assignedJql = ''
   const CREATED_TODAY = {
     id: '1001',
     key: 'FOR-1',
     fields: {
       summary: 'Creada hoy',
       issuetype: { name: 'Desarrollo' },
-      status: { name: 'TO DO', statusCategory: { key: 'new' } },
+      status: { name: 'DOING', statusCategory: { key: 'indeterminate' } },
+      assignee: { accountId: 'acc-me', displayName: 'Noelia' },
+    },
+  }
+  const ALREADY_THERE = {
+    id: '2002',
+    key: 'FOR-2',
+    fields: {
+      summary: 'En curso desde antes',
+      issuetype: { name: 'Desarrollo' },
+      status: { name: 'DOING', statusCategory: { key: 'indeterminate' } },
       assignee: { accountId: 'acc-me', displayName: 'Noelia' },
     },
   }
   const stub = await startStub({
     'GET /rest/api/3/myself': { status: 200, body: ME },
     'POST /rest/api/3/search/jql': (ctx) => {
-      if (ctx.body.jql.includes('statusCategory')) {
-        assignedQueries += 1
-        return { status: 200, body: { issues: [CREATED_TODAY] } }
+      const jql = ctx.body.jql
+      if (jql.includes('statusCategory')) {
+        assignedJql = jql
+        // Como haria Jira: si se acota por creacion, la de hoy no entra.
+        return { status: 200, body: { issues: jql.includes('created <=') ? [ALREADY_THERE] : [CREATED_TODAY] } }
       }
       return { status: 200, body: { issues: [] } }
     },
@@ -1675,14 +1688,14 @@ await check('en un dia pasado no se cuelan las asignadas de hoy', async () => {
 
     const past = await buildDailyReport({ jira, date: DATE })
     assert.equal(past.isToday, false)
-    assert.equal(assignedQueries, 0, 'no se consulta la cola abierta de hoy')
-    assert.equal(past.rows.length, 0, 'una tarea creada hoy no aparece en la vista de ayer')
+    assert.match(assignedJql, /created <= "2026\/11\/27"/, 'se acota a esa fecha')
+    assert.deepEqual(past.rows.map((row) => row.key), ['FOR-2'], 'solo la que ya existia')
+    assert.equal(isInProgress(past.rows[0]), true, 'cuenta como en curso para imputar')
 
     const today = await buildDailyReport({ jira, date: TODAY })
     assert.equal(today.isToday, true)
-    assert.equal(assignedQueries, 1, 'hoy si se consulta')
-    assert.equal(today.rows.length, 1)
-    assert.equal(today.rows[0].assigned, true)
+    assert.doesNotMatch(assignedJql, /created <=/, 'hoy no se acota')
+    assert.deepEqual(today.rows.map((row) => row.key), ['FOR-1'])
   } finally {
     await stub.close()
   }
@@ -1893,6 +1906,24 @@ await check('un BUG reparte el analisis a su hijo, y sin AT/AF cae al DES', asyn
 
   // El BUG sigue visible: no es contenedor, no se esconde.
   assert.equal(triageSinNada.some((row) => row.key === 'FOR-9'), true)
+})
+
+await check('las flechas de fecha mueven un dia sin desfases', async () => {
+  assert.equal(shiftLocalDate('2026-12-01', -1), '2026-11-30')
+  assert.equal(shiftLocalDate('2026-12-31', 1), '2027-01-01', 'cruza el año')
+  assert.equal(shiftLocalDate('2026-01-01', -1), '2025-12-31')
+  assert.equal(shiftLocalDate('2026-03-29', 1), '2026-03-30', 'cambio de hora en marzo')
+  assert.equal(shiftLocalDate('2026-10-25', 1), '2026-10-26', 'cambio de hora en octubre')
+  assert.equal(shiftLocalDate('2026-12-01', 0), '2026-12-01')
+})
+
+await check('una tarea suya en DOING cuenta como en curso', async () => {
+  assert.equal(isInProgress({ assigned: true, status: 'DOING' }), true)
+  assert.equal(isInProgress({ assigned: true, status: 'In Progress' }), true)
+  assert.equal(isInProgress({ assigned: true, status: 'TO DO' }), false, 'sin empezar no')
+  assert.equal(isInProgress({ assigned: true, status: 'BLOCKED' }), false)
+  assert.equal(isInProgress({ assigned: true, status: 'DONE' }), false)
+  assert.equal(isInProgress({ assigned: false, status: 'DOING' }), false, 'de otro no')
 })
 
 const failed = results.filter((result) => !result.ok)

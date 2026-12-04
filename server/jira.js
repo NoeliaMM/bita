@@ -311,8 +311,12 @@ export function createJiraClient({ baseUrl, email, token }, { fetchImpl = global
    * Work assigned to the current user that is still open. This is the
    * "pendiente" set: what the user still owns, whether or not it moved today.
    */
-  async function findAssignedIssues() {
-    const jql = 'assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC'
+  async function findAssignedIssues({ before = '' } = {}) {
+    // Para un dia pasado se excluyen las creadas despues: si no, la vista de
+    // ayer se llena con el trabajo de hoy.
+    const until = String(before ?? '').trim()
+    const created = until ? ` AND created <= "${until.replaceAll('-', '/')}"` : ''
+    const jql = `assignee = currentUser() AND statusCategory != Done${created} ORDER BY updated DESC`
     const fields = await withSprint(['summary', 'status', 'issuetype', 'updated', 'assignee', 'subtasks', 'statuscategorychangedate', 'timeoriginalestimate', 'timeestimate'])
     const result = await search(jql, { maxResults: 100, fields })
     if (!result.ok) {
